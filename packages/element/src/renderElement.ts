@@ -87,6 +87,7 @@ import type {
 
 import type { ElementsState } from "./types";
 import type {
+  ElementRenderClipReveal,
   ElementRenderOverrides,
   StaticCanvasRenderConfig,
   RenderableElementsMap,
@@ -164,6 +165,11 @@ export type ElementRenderState = Readonly<{
   /** Alpha including frame opacity and pending erasure; selection dimming is separate. */
   opacity: number;
   offset: RenderPositionOffset;
+  scale?: Readonly<{ x: number; y: number }>;
+  rotation?: number;
+  drawProgress?: number;
+  clipReveal?: ElementRenderClipReveal;
+  ignoreFrameClip?: boolean;
 }>;
 
 /** Resolve visual state at the drawing boundary, preserving document cache keys. */
@@ -184,6 +190,12 @@ export const resolveElementRenderState = (
     pendingFlowchartNodes,
   } = renderConfig;
   const override = elementRenderOverrides?.get(element.id);
+  const container = isTextElement(element)
+    ? getContainerElement(element, allElementsMap)
+    : null;
+  const ownerOverride = container
+    ? elementRenderOverrides?.get(container.id)
+    : override;
   const containingFrame = getContainingFrame(element, elementsMap);
   const frameOpacity = containingFrame
     ? clamp(
@@ -210,7 +222,133 @@ export const resolveElementRenderState = (
     elementRenderOverrides,
   );
 
-  return { opacity, offset: offset ?? ZERO_RENDER_OFFSET };
+  return {
+    opacity,
+    offset: offset ?? ZERO_RENDER_OFFSET,
+    scale: ownerOverride?.scale,
+    rotation: ownerOverride?.rotation,
+    drawProgress: override?.drawProgress ?? ownerOverride?.drawProgress,
+    clipReveal: override?.clipReveal ?? ownerOverride?.clipReveal,
+    ignoreFrameClip:
+      override?.ignoreFrameClip ?? ownerOverride?.ignoreFrameClip,
+  };
+};
+
+/**
+ * Renders the Excalideck slide card surface (background fill, subtle elevation shadow,
+ * and optional dot/grid/paper pattern) behind frame children.
+ */
+export const renderSlideFrameSurface = (
+  frame: NonDeletedExcalidrawElement,
+  context: CanvasRenderingContext2D,
+  appState: Pick<ElementsState, "scrollX" | "scrollY" | "theme" | "zoom">,
+  renderState: ElementRenderState,
+  isExporting: boolean,
+) => {
+  const deckData = (frame.customData as Record<string, any> | undefined)
+    ?.excalideck;
+  if (!deckData?.isSlide) {
+    return;
+  }
+  const bg = deckData.backgroundColor as string | undefined;
+  const pattern = (deckData.pattern as string | undefined) || "none";
+  if ((!bg || bg === "transparent") && pattern === "none") {
+    return;
+  }
+
+  const x = frame.x + renderState.offset.x + appState.scrollX;
+  const y = frame.y + renderState.offset.y + appState.scrollY;
+  const w = frame.width;
+  const h = frame.height;
+  const radius = isExporting ? 0 : Math.min(12, 8 / Math.max(appState.zoom.value, 0.25));
+
+  withSavedContext(context, () => {
+    context.globalAlpha = renderState.opacity;
+    context.translate(x, y);
+
+    const traceCard = () => {
+      context.beginPath();
+      if (radius > 0 && context.roundRect) {
+        context.roundRect(0, 0, w, h, radius);
+      } else {
+        context.rect(0, 0, w, h);
+      }
+    };
+
+    if (bg && bg !== "transparent") {
+      if (!isExporting) {
+        context.save();
+        context.shadowColor =
+          appState.theme === THEME.DARK
+            ? "rgba(0, 0, 0, 0.45)"
+            : "rgba(27, 27, 31, 0.10)";
+        context.shadowBlur = 24;
+        context.shadowOffsetY = 8;
+        context.fillStyle = bg;
+        traceCard();
+        context.fill();
+        context.restore();
+      } else {
+        context.fillStyle = bg;
+        traceCard();
+        context.fill();
+      }
+    }
+
+    if (pattern && pattern !== "none") {
+      traceCard();
+      context.clip();
+      const isDarkSurface =
+        bg && bg.startsWith("#") && bg.length === 7
+          ? parseInt(bg.slice(1, 3), 16) * 0.299 +
+              parseInt(bg.slice(3, 5), 16) * 0.587 +
+              parseInt(bg.slice(5, 7), 16) * 0.114 <
+            128
+          : appState.theme === THEME.DARK;
+
+      if (pattern === "dots") {
+        const step = 32;
+        context.fillStyle = isDarkSurface
+          ? "rgba(255, 255, 255, 0.11)"
+          : "rgba(27, 27, 31, 0.10)";
+        for (let gx = step; gx < w; gx += step) {
+          for (let gy = step; gy < h; gy += step) {
+            context.beginPath();
+            context.arc(gx, gy, 1.35, 0, Math.PI * 2);
+            context.fill();
+          }
+        }
+      } else if (pattern === "grid") {
+        const step = 40;
+        context.strokeStyle = isDarkSurface
+          ? "rgba(116, 192, 252, 0.11)"
+          : "rgba(105, 101, 219, 0.08)";
+        context.lineWidth = 1;
+        context.beginPath();
+        for (let gx = step; gx < w; gx += step) {
+          context.moveTo(gx, 0);
+          context.lineTo(gx, h);
+        }
+        for (let gy = step; gy < h; gy += step) {
+          context.moveTo(0, gy);
+          context.lineTo(w, gy);
+        }
+        context.stroke();
+      } else if (pattern === "paper") {
+        const step = 36;
+        context.strokeStyle = isDarkSurface
+          ? "rgba(255, 255, 255, 0.05)"
+          : "rgba(140, 120, 90, 0.09)";
+        context.lineWidth = 1;
+        context.beginPath();
+        for (let gy = step * 2; gy < h; gy += step) {
+          context.moveTo(0, gy);
+          context.lineTo(w, gy);
+        }
+        context.stroke();
+      }
+    }
+  });
 };
 
 const cappedElementCanvasSize = (
@@ -815,18 +953,55 @@ const canSnapElement = (
  */
 const SNAP_TIE_BIAS = 1e-6;
 
+const appendCapsuleSubpath = (
+  context: CanvasRenderingContext2D,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  radius: number,
+) => {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const len = Math.hypot(dx, dy);
+  if (len < 0.001) {
+    context.moveTo(ax + radius, ay);
+    context.arc(ax, ay, radius, 0, Math.PI * 2);
+    return;
+  }
+  const angle = Math.atan2(dy, dx);
+  const nx = (-dy / len) * radius;
+  const ny = (dx / len) * radius;
+  context.moveTo(ax + nx, ay + ny);
+  context.lineTo(bx + nx, by + ny);
+  context.arc(bx, by, radius, angle + Math.PI / 2, angle - Math.PI / 2, true);
+  context.lineTo(ax - nx, ay - ny);
+  context.arc(ax, ay, radius, angle - Math.PI / 2, angle + Math.PI / 2, true);
+  context.closePath();
+};
+
 const drawElementFromCanvas = (
   elementWithCanvas: ExcalidrawElementWithCanvas,
   context: CanvasRenderingContext2D,
   renderConfig: StaticCanvasRenderConfig,
   appState: Pick<
     ElementsState,
-    "scrollX" | "scrollY" | "shouldCacheIgnoreZoom"
+    "scrollX" | "scrollY" | "shouldCacheIgnoreZoom" | "theme"
   >,
   allElementsMap: NonDeletedSceneElementsMap,
   positionOffset: RenderPositionOffset,
+  renderState?: ElementRenderState,
 ) => {
   const element = elementWithCanvas.element;
+  const drawProgress = renderState?.drawProgress;
+  if (drawProgress !== undefined && drawProgress <= 0.001) {
+    return;
+  }
+  const clipReveal = renderState?.clipReveal;
+  if (clipReveal && clipReveal.progress <= 0.001) {
+    return;
+  }
+
   // the backing-store scale the cached bitmap was generated with
   // (`generateElementCanvas`); the blit's size math needs the same one, so it
   // is the render config's, not the owner window's
@@ -838,8 +1013,48 @@ const drawElementFromCanvas = (
   const cy =
     ((y1 + y2) / 2 + positionOffset.y + appState.scrollY) * devicePixelRatio;
 
+  const overrideScale = renderState?.scale;
+  const overrideRotation = renderState?.rotation ?? 0;
+  const hasOverrideTransform = Boolean(
+    (overrideScale && (overrideScale.x !== 1 || overrideScale.y !== 1)) ||
+      overrideRotation !== 0,
+  );
+  const hasReveal =
+    (drawProgress !== undefined && drawProgress < 1) ||
+    (clipReveal !== undefined && clipReveal.progress < 1);
+
+  let pivotX = cx;
+  let pivotY = cy;
+  if (hasOverrideTransform && isTextElement(element)) {
+    const container = getContainerElement(element, allElementsMap);
+    if (container) {
+      const [cx1, cy1, cx2, cy2] = getElementAbsoluteCoords(
+        container,
+        allElementsMap,
+      );
+      pivotX =
+        ((cx1 + cx2) / 2 + positionOffset.x + appState.scrollX) *
+        devicePixelRatio;
+      pivotY =
+        ((cy1 + cy2) / 2 + positionOffset.y + appState.scrollY) *
+        devicePixelRatio;
+    }
+  }
+
   withSavedContext(context, () => {
     context.scale(1 / devicePixelRatio, 1 / devicePixelRatio);
+
+    if (hasOverrideTransform) {
+      context.imageSmoothingEnabled = true;
+      context.translate(pivotX, pivotY);
+      if (overrideRotation) {
+        context.rotate(overrideRotation);
+      }
+      if (overrideScale) {
+        context.scale(overrideScale.x, overrideScale.y);
+      }
+      context.translate(-pivotX, -pivotY);
+    }
 
     const boundTextElement = getBoundTextElement(element, allElementsMap);
 
@@ -907,10 +1122,149 @@ const drawElementFromCanvas = (
       (x1 + positionOffset.x + appState.scrollX) * devicePixelRatio - padding;
     let drawY =
       (y1 + positionOffset.y + appState.scrollY) * devicePixelRatio - padding;
+    const drawW = elementWithCanvas.canvas!.width / elementWithCanvas.scale;
+    const drawH = elementWithCanvas.canvas!.height / elementWithCanvas.scale;
 
-    const transform = canSnapElement(element, appState)
-      ? context.getTransform()
-      : null;
+    // Directional / radial clip wipe
+    if (clipReveal && clipReveal.progress < 1) {
+      const p = clamp(clipReveal.progress, 0, 1);
+      context.beginPath();
+      if (clipReveal.direction === "left") {
+        context.rect(drawX, drawY, drawW * p, drawH);
+      } else if (clipReveal.direction === "right") {
+        context.rect(drawX + drawW * (1 - p), drawY, drawW * p, drawH);
+      } else if (clipReveal.direction === "top") {
+        context.rect(drawX, drawY, drawW, drawH * p);
+      } else if (clipReveal.direction === "bottom") {
+        context.rect(drawX, drawY + drawH * (1 - p), drawW, drawH * p);
+      } else {
+        const maxR = Math.hypot(drawW, drawH) * 0.55;
+        context.arc(
+          drawX + drawW / 2,
+          drawY + drawH / 2,
+          maxR * p,
+          0,
+          Math.PI * 2,
+        );
+      }
+      context.clip();
+    }
+
+    // Progressive hand-drawn stroke / content reveal
+    let shapeOutlineProgress: number | null = null;
+    let nibTip: { x: number; y: number } | null = null;
+    if (drawProgress !== undefined && drawProgress < 1) {
+      const p = clamp(drawProgress, 0, 1);
+      if (
+        (isLinearElement(element) || isFreeDrawElement(element)) &&
+        element.points.length >= 2
+      ) {
+        const pts = element.points;
+        const originX =
+          (element.x + positionOffset.x + appState.scrollX) * devicePixelRatio;
+        const originY =
+          (element.y + positionOffset.y + appState.scrollY) * devicePixelRatio;
+
+        let totalLen = 0;
+        const segLens: number[] = [];
+        for (let i = 1; i < pts.length; i++) {
+          const d = Math.hypot(
+            pts[i][0] - pts[i - 1][0],
+            pts[i][1] - pts[i - 1][1],
+          );
+          segLens.push(d);
+          totalLen += d;
+        }
+        const targetDist = totalLen * p;
+        const baseRadius = Math.max(
+          (element.strokeWidth * 5 + 14) * devicePixelRatio,
+          20 * devicePixelRatio,
+        );
+        const endRadius =
+          isArrowElement(element) && p > 0.84
+            ? baseRadius + ((p - 0.84) / 0.16) * 32 * devicePixelRatio
+            : baseRadius;
+
+        context.beginPath();
+        let acc = 0;
+        let lastX = originX + pts[0][0] * devicePixelRatio;
+        let lastY = originY + pts[0][1] * devicePixelRatio;
+        for (let i = 0; i < segLens.length; i++) {
+          const segLen = segLens[i];
+          const ax = originX + pts[i][0] * devicePixelRatio;
+          const ay = originY + pts[i][1] * devicePixelRatio;
+          const bx = originX + pts[i + 1][0] * devicePixelRatio;
+          const by = originY + pts[i + 1][1] * devicePixelRatio;
+          if (acc + segLen <= targetDist) {
+            appendCapsuleSubpath(context, ax, ay, bx, by, baseRadius);
+            lastX = bx;
+            lastY = by;
+            acc += segLen;
+          } else {
+            const frac = segLen > 0 ? (targetDist - acc) / segLen : 1;
+            const tx = ax + (bx - ax) * frac;
+            const ty = ay + (by - ay) * frac;
+            appendCapsuleSubpath(context, ax, ay, tx, ty, endRadius);
+            lastX = tx;
+            lastY = ty;
+            break;
+          }
+        }
+        context.clip();
+        if (p > 0.02 && p < 0.96) {
+          nibTip = { x: lastX, y: lastY };
+        }
+      } else if (isTextElement(element)) {
+        const lines = element.text.replace(/\r\n?/g, "\n").split("\n");
+        const numLines = Math.max(1, lines.length);
+        const boxX =
+          (x1 + positionOffset.x + appState.scrollX) * devicePixelRatio;
+        const boxY =
+          (y1 + positionOffset.y + appState.scrollY) * devicePixelRatio;
+        const boxW = Math.max(1, (x2 - x1) * devicePixelRatio);
+        const boxH = Math.max(1, (y2 - y1) * devicePixelRatio);
+        const lineH = boxH / numLines;
+        const pad = Math.max(padding, 12 * devicePixelRatio);
+        context.beginPath();
+        for (let i = 0; i < numLines; i++) {
+          const lp = clamp(p * numLines - i, 0, 1);
+          if (lp <= 0) {
+            continue;
+          }
+          context.rect(
+            boxX - pad,
+            boxY + i * lineH - pad * 0.25,
+            (boxW + pad * 2) * lp,
+            lineH + pad * 0.5,
+          );
+        }
+        context.clip();
+      } else {
+        shapeOutlineProgress = p;
+        const revealFrac = clamp((p - 0.18) / 0.82, 0, 1);
+        const diagSpan = drawW + drawH;
+        const cut = diagSpan * revealFrac;
+        context.save();
+        context.beginPath();
+        context.moveTo(drawX, drawY);
+        context.lineTo(drawX + Math.min(drawW, cut), drawY);
+        if (cut > drawW) {
+          context.lineTo(drawX + drawW, drawY + Math.min(drawH, cut - drawW));
+        }
+        if (cut > drawH) {
+          context.lineTo(drawX + Math.min(drawW, cut - drawH), drawY + drawH);
+        }
+        context.lineTo(drawX, drawY + Math.min(drawH, cut));
+        context.closePath();
+        context.clip();
+        context.globalAlpha *= 0.25 + 0.75 * revealFrac;
+      }
+    }
+
+    const transform =
+      !hasOverrideTransform && !hasReveal && canSnapElement(element, appState)
+        ? context.getTransform()
+        : null;
 
     if (transform) {
       // blit the cached bitmap on whole device pixels. Nearest-neighbor at a
@@ -974,9 +1328,82 @@ const drawElementFromCanvas = (
       elementWithCanvas.canvas!,
       drawX,
       drawY,
-      elementWithCanvas.canvas!.width / elementWithCanvas.scale,
-      elementWithCanvas.canvas!.height / elementWithCanvas.scale,
+      drawW,
+      drawH,
     );
+
+    if (nibTip) {
+      context.save();
+      context.fillStyle = applyDarkModeFilter(
+        element.strokeColor,
+        appState.theme === THEME.DARK,
+      );
+      context.beginPath();
+      context.arc(
+        nibTip.x,
+        nibTip.y,
+        Math.max(3, element.strokeWidth * 1.6) * devicePixelRatio,
+        0,
+        Math.PI * 2,
+      );
+      context.fill();
+      context.restore();
+    }
+
+    if (shapeOutlineProgress !== null) {
+      context.restore();
+      const traceP = clamp(shapeOutlineProgress / 0.72, 0, 1);
+      const fadeOut = clamp(1 - (shapeOutlineProgress - 0.55) / 0.45, 0, 1);
+      if (fadeOut > 0.01) {
+        const bx =
+          (x1 + positionOffset.x + appState.scrollX) * devicePixelRatio;
+        const by =
+          (y1 + positionOffset.y + appState.scrollY) * devicePixelRatio;
+        const bw = Math.max(1, (x2 - x1) * devicePixelRatio);
+        const bh = Math.max(1, (y2 - y1) * devicePixelRatio);
+        const perim =
+          element.type === "ellipse"
+            ? Math.PI * (3 * (bw / 2 + bh / 2) - Math.sqrt((3 * bw / 2 + bh / 2) * (bw / 2 + 3 * bh / 2)))
+            : (bw + bh) * 2;
+        context.save();
+        context.globalAlpha *= fadeOut * 0.9;
+        context.strokeStyle = applyDarkModeFilter(
+          element.strokeColor || "#6965db",
+          appState.theme === THEME.DARK,
+        );
+        context.lineWidth = Math.max(2, element.strokeWidth) * devicePixelRatio;
+        context.lineCap = "round";
+        context.lineJoin = "round";
+        context.setLineDash([perim * traceP, perim + 16]);
+        context.beginPath();
+        if (element.type === "ellipse") {
+          context.ellipse(
+            bx + bw / 2,
+            by + bh / 2,
+            bw / 2,
+            bh / 2,
+            0,
+            -Math.PI / 2,
+            Math.PI * 1.5,
+          );
+        } else if (element.type === "diamond") {
+          context.moveTo(bx + bw / 2, by);
+          context.lineTo(bx + bw, by + bh / 2);
+          context.lineTo(bx + bw / 2, by + bh);
+          context.lineTo(bx, by + bh / 2);
+          context.closePath();
+        } else if (element.roundness && context.roundRect) {
+          const r =
+            getCornerRadius(Math.min(element.width, element.height), element) *
+            devicePixelRatio;
+          context.roundRect(bx, by, bw, bh, r);
+        } else {
+          context.rect(bx, by, bw, bh);
+        }
+        context.stroke();
+        context.restore();
+      }
+    }
 
     if (
       import.meta.env.VITE_APP_DEBUG_ENABLE_TEXT_CONTAINER_BOUNDING_BOX ===
@@ -1208,6 +1635,7 @@ const drawElement = (
           appState,
           allElementsMap,
           renderState.offset,
+          renderState,
         );
       }
 
@@ -1403,6 +1831,7 @@ const drawElement = (
             appState,
             allElementsMap,
             renderState.offset,
+            renderState,
           );
         }
 

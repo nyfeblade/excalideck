@@ -2,6 +2,7 @@ import {
   loginIcon,
   ExcalLogo,
   eyeIcon,
+  presentationIcon,
 } from "@excalidraw/excalidraw/components/icons";
 import { useI18n } from "@excalidraw/excalidraw/i18n";
 import { MainMenu } from "@excalidraw/excalidraw/index";
@@ -22,10 +23,77 @@ export const AppMainMenu: React.FC<{
   isCollabEnabled: boolean;
   theme: Theme | "system";
   refresh: () => void;
+  onPresentDeck?: () => void;
+  onOpenPresenterConsole?: () => void;
+  onOpenAutoAnimator?: () => void;
+  onOpenExcalidrawImporter?: () => void;
+  onOpenMarkdownGenerator?: () => void;
+  onOpenDeckExport?: () => void;
+  onLoadShowcaseDeck?: () => void;
 }> = React.memo((props) => {
   const { t } = useI18n();
   return (
     <MainMenu>
+      {props.onPresentDeck && (
+        <>
+          <MainMenu.Item
+            icon={presentationIcon}
+            onSelect={props.onPresentDeck}
+            className="highlighted"
+          >
+            Present Spatial Deck
+          </MainMenu.Item>
+          {props.onOpenAutoAnimator && (
+            <MainMenu.Item
+              icon={presentationIcon}
+              onSelect={props.onOpenAutoAnimator}
+            >
+              ✨ Automatica Auto-Animator
+            </MainMenu.Item>
+          )}
+          {props.onOpenExcalidrawImporter && (
+            <MainMenu.Item
+              icon={ExcalLogo}
+              onSelect={props.onOpenExcalidrawImporter}
+            >
+              Import from excalidraw.com…
+            </MainMenu.Item>
+          )}
+          {props.onOpenPresenterConsole && (
+            <MainMenu.Item
+              icon={presentationIcon}
+              onSelect={props.onOpenPresenterConsole}
+            >
+              Open Presenter Console (2nd Screen)
+            </MainMenu.Item>
+          )}
+          {props.onOpenMarkdownGenerator && (
+            <MainMenu.Item
+              icon={ExcalLogo}
+              onSelect={props.onOpenMarkdownGenerator}
+            >
+              Generate Deck from Markdown / Mermaid
+            </MainMenu.Item>
+          )}
+          {props.onOpenDeckExport && (
+            <MainMenu.Item
+              icon={eyeIcon}
+              onSelect={props.onOpenDeckExport}
+            >
+              Export Deck (PPTX / PDF / HTML / ZIP)
+            </MainMenu.Item>
+          )}
+          {props.onLoadShowcaseDeck && (
+            <MainMenu.Item
+              icon={ExcalLogo}
+              onSelect={props.onLoadShowcaseDeck}
+            >
+              Load 7-Slide Showcase Deck
+            </MainMenu.Item>
+          )}
+          <MainMenu.Separator />
+        </>
+      )}
       <MainMenu.DefaultItems.LoadScene />
       <MainMenu.DefaultItems.SaveToActiveFile />
       <MainMenu.DefaultItems.Export />

@@ -1,0 +1,35 @@
+name: Excalideck CI (TypeScript & Tests)
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Enable Corepack (pnpm)
+        run: corepack enable
+
+      - name: Install dependencies
+        run: corepack pnpm install --frozen-lockfile
+
+      - name: Type-check TypeScript
+        run: ./node_modules/.bin/tsc --noEmit
+
+      - name: Run Excalideck & core engine unit tests
+        run: |
+          ./node_modules/.bin/vitest run \
+            packages/excalidraw/tests/renderOverrides.test.tsx \
+            packages/excalidraw/tests/viewport.test.ts \
+            excalidraw-app/deck/__tests__/excalideck.test.ts

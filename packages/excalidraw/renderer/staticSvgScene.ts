@@ -868,6 +868,29 @@ export const renderSceneToSvg = (
     return;
   }
 
+  // render Excalideck slide frame surfaces behind elements
+  elements.forEach((element) => {
+    if (
+      !element.isDeleted &&
+      (element.type === "frame" || element.type === "magicframe")
+    ) {
+      const deckData = (element.customData as Record<string, any> | undefined)
+        ?.excalideck;
+      const bg = deckData?.isSlide
+        ? (deckData.backgroundColor as string | undefined)
+        : undefined;
+      if (bg && bg !== "transparent") {
+        const bgRect = svgRoot.ownerDocument.createElementNS(SVG_NS, "rect");
+        bgRect.setAttribute("x", `${element.x + renderConfig.offsetX}`);
+        bgRect.setAttribute("y", `${element.y + renderConfig.offsetY}`);
+        bgRect.setAttribute("width", `${element.width}`);
+        bgRect.setAttribute("height", `${element.height}`);
+        bgRect.setAttribute("fill", bg);
+        svgRoot.appendChild(bgRect);
+      }
+    }
+  });
+
   // render elements
   elements
     .filter((el) => !isIframeLikeElement(el))

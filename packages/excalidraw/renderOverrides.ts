@@ -12,22 +12,60 @@ export const copyElementRenderOverrides = (
 ): ElementRenderOverrides => {
   const copy = new Map<string, ElementRenderOverride>();
   for (const [id, value] of overrides ?? []) {
-    const { opacity, offset } = value;
+    const {
+      opacity,
+      offset,
+      scale,
+      rotation,
+      drawProgress,
+      clipReveal,
+      ignoreFrameClip,
+    } = value;
     if (
       (opacity !== undefined && !Number.isFinite(opacity)) ||
       (offset !== undefined &&
         (offset === null ||
           !Number.isFinite(offset.x) ||
-          !Number.isFinite(offset.y)))
+          !Number.isFinite(offset.y))) ||
+      (scale !== undefined &&
+        (scale === null ||
+          !Number.isFinite(scale.x) ||
+          !Number.isFinite(scale.y))) ||
+      (rotation !== undefined && !Number.isFinite(rotation)) ||
+      (drawProgress !== undefined && !Number.isFinite(drawProgress)) ||
+      (clipReveal !== undefined &&
+        (clipReveal === null || !Number.isFinite(clipReveal.progress)))
     ) {
       throw new TypeError(`Render overrides for ${id} must be finite numbers`);
     }
-    if (opacity === undefined && offset === undefined) {
+    if (
+      opacity === undefined &&
+      offset === undefined &&
+      scale === undefined &&
+      rotation === undefined &&
+      drawProgress === undefined &&
+      clipReveal === undefined &&
+      ignoreFrameClip === undefined
+    ) {
       continue;
     }
     copy.set(id, {
       ...(opacity !== undefined ? { opacity: clamp(opacity, 0, 100) } : {}),
       ...(offset ? { offset: { x: offset.x, y: offset.y } } : {}),
+      ...(scale ? { scale: { x: scale.x, y: scale.y } } : {}),
+      ...(rotation !== undefined ? { rotation } : {}),
+      ...(drawProgress !== undefined
+        ? { drawProgress: clamp(drawProgress, 0, 1) }
+        : {}),
+      ...(clipReveal
+        ? {
+            clipReveal: {
+              direction: clipReveal.direction,
+              progress: clamp(clipReveal.progress, 0, 1),
+            },
+          }
+        : {}),
+      ...(ignoreFrameClip !== undefined ? { ignoreFrameClip } : {}),
     });
   }
   return copy;

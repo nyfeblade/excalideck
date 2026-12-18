@@ -789,12 +789,27 @@ export type GenerateLinkForSelection = (
 /** elements as they were when the pointer went down, keyed by id */
 export type OriginalElementsMap = Map<string, NonDeleted<ExcalidrawElement>>;
 
+export type ElementRenderClipReveal = Readonly<{
+  direction: "left" | "right" | "top" | "bottom" | "radial";
+  progress: number;
+}>;
+
 /** Supported visual changes. Geometry, content, bindings and styles are not overridable. */
 export type ElementRenderOverride = Readonly<{
   /** Absolute render opacity (0–100, clamped). Omitted: use element.opacity. */
   opacity?: number;
   /** Translation in scene units. Bound labels inherit their container's offset and ignore this field. */
   offset?: Readonly<{ x: number; y: number }>;
+  /** Visual scale multiplier around element center (bound labels inherit container scale). */
+  scale?: Readonly<{ x: number; y: number }>;
+  /** Additional rotation in radians around element center (bound labels inherit container rotation). */
+  rotation?: number;
+  /** Progressive hand-drawn stroke/content reveal (0–1, clamped). */
+  drawProgress?: number;
+  /** Directional or radial clip wipe reveal. */
+  clipReveal?: ElementRenderClipReveal;
+  /** When true, skips containing frame clipping (enables Magic Move across frames). */
+  ignoreFrameClip?: boolean;
 }>;
 
 /** see {@link ExcalidrawImperativeAPI.setElementRenderOverrides} for details */

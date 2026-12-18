@@ -139,12 +139,15 @@ const lazyChunksPlugin = (
 export default defineConfig(({ mode }) => {
   // To load .env variables
   const envVars = loadEnv(mode, `../`);
+  const basePath =
+    process.env.VITE_APP_BASE_PATH || envVars.VITE_APP_BASE_PATH || "/";
   // mermaid (+ its many deps & per-diagram chunks) is lazy-loaded and large,
   // so we don't precache it (the app caches it once the TTD dialog is opened,
   // see `cacheMermaidChunks`). Populated at build time by `lazyChunksPlugin`.
   const mermaidChunkFileNames = new Set<string>();
   // https://vitejs.dev/config/
   return {
+    base: basePath,
     css: {
       preprocessorOptions: {
         scss: {
@@ -216,7 +219,7 @@ export default defineConfig(({ mode }) => {
     },
     plugins: [
       Sitemap({
-        hostname: "https://excalidraw.com",
+        hostname: "https://nyfeblade.github.io",
         outDir: "build",
         exclude: ["/404"],
         changefreq: "monthly",
@@ -244,6 +247,8 @@ export default defineConfig(({ mode }) => {
       svgrPlugin(),
       ViteEjsPlugin(),
       VitePWA({
+        disable:
+          process.env.VITE_APP_DISABLE_PWA === "true" || basePath !== "/",
         registerType: "autoUpdate",
         devOptions: {
           /* set this flag to true to enable in Development mode */

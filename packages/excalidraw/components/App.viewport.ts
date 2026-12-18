@@ -30,6 +30,8 @@ import {
 import {
   constrainScrollState,
   DEFAULT_OVERSCROLL,
+  type AnimationOptions,
+  type CameraEasing,
   type SetViewportOptions,
   type SetViewportRect,
   zoomToFitBounds,
@@ -267,33 +269,89 @@ const getConstrainedTargetViewport = (
  * zoom keeps its pacing while making all screen trajectories straight and
  * monotone.
  */
+const applyCameraEasing = (t: number, easing: CameraEasing = "ease-out") => {
+  const x = clamp(t, 0, 1);
+  switch (easing) {
+    case "linear":
+      return x;
+    case "ease-in-out":
+      return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+    case "expo-out":
+      return x === 1 ? 1 : 1 - Math.pow(2, -10 * x);
+    case "spring": {
+      if (x === 0 || x === 1) {
+        return x;
+      }
+      const c4 = (2 * Math.PI) / 3.4;
+      return Math.pow(2, -9 * x) * Math.sin((x * 10 - 0.75) * c4) + 1;
+    }
+    case "ease-out":
+    default:
+      return easeOut(x);
+  }
+};
+
 const interpolateViewport = ({
   from,
   target,
   factor,
+  progress,
+  flightArc = 0,
+  viewportWidth = 0,
+  viewportHeight = 0,
 }: {
   from: Viewport;
   target: Viewport;
   factor: number;
+  progress?: number;
+  flightArc?: number;
+  viewportWidth?: number;
+  viewportHeight?: number;
 }): Viewport => {
-  if (factor >= 1) {
+  if ((progress ?? factor) >= 1) {
     // land bit-exactly on the target (`z0 * (z1/z0)^1` can be off by an ulp)
     return { ...target };
   }
 
-  const zoom = (from.zoom.value *
-    Math.pow(
-      target.zoom.value / from.zoom.value,
-      factor,
-    )) as NormalizedZoomValue;
+  const clampedFactor = clamp(factor, -0.08, 1.08);
+  const baseZoom =
+    from.zoom.value *
+    Math.pow(target.zoom.value / from.zoom.value, clamp(factor, 0, 1));
+
+  // Parabolic zoom-out swoop peaking at progress = 0.5
+  const rawP = clamp(progress ?? factor, 0, 1);
+  const arcPullout =
+    flightArc > 0 ? 1 + flightArc * 4 * rawP * (1 - rawP) : 1;
+  const zoom = Math.max(0.05, baseZoom / arcPullout) as NormalizedZoomValue;
+
+  if (flightArc > 0 && viewportWidth > 0 && viewportHeight > 0) {
+    // Interpolate viewport center in scene coordinates for clean drone-like arc
+    const fromCenterX = -from.scrollX + viewportWidth / (2 * from.zoom.value);
+    const fromCenterY = -from.scrollY + viewportHeight / (2 * from.zoom.value);
+    const targetCenterX =
+      -target.scrollX + viewportWidth / (2 * target.zoom.value);
+    const targetCenterY =
+      -target.scrollY + viewportHeight / (2 * target.zoom.value);
+
+    const centerX =
+      fromCenterX + (targetCenterX - fromCenterX) * clampedFactor;
+    const centerY =
+      fromCenterY + (targetCenterY - fromCenterY) * clampedFactor;
+
+    return {
+      scrollX: viewportWidth / (2 * zoom) - centerX,
+      scrollY: viewportHeight / (2 * zoom) - centerY,
+      zoom: { value: zoom },
+    };
+  }
 
   // pan blend weight derived from the zoom blend (0/0 for pure pans, hence
   // the `factor` fallback; near-equal zooms are fine — the ratio limits to
   // `factor` smoothly)
   const m =
     target.zoom.value === from.zoom.value
-      ? factor
-      : (zoom - from.zoom.value) / (target.zoom.value - from.zoom.value);
+      ? clampedFactor
+      : (baseZoom - from.zoom.value) / (target.zoom.value - from.zoom.value);
 
   return {
     scrollX:
@@ -314,16 +372,31 @@ type AppViewportDependencies = {
   isGestureActive: () => boolean;
 };
 
-const resolveAnimationDuration = (
+const resolveAnimationConfig = (
   animation: SetViewportOptions["animation"],
-): number | null => {
+): (Required<Pick<AnimationOptions, "duration" | "easing" | "flightArc">> &
+  Pick<AnimationOptions, "onFrame" | "onComplete">) | null => {
   if (animation === false) {
     return null;
   }
   if (animation === true || animation == null) {
-    return DEFAULT_SCROLL_ANIMATION_DURATION;
+    return {
+      duration: DEFAULT_SCROLL_ANIMATION_DURATION,
+      easing: "ease-out",
+      flightArc: 0,
+    };
   }
-  return animation.duration ?? DEFAULT_SCROLL_ANIMATION_DURATION;
+  const duration = animation.duration ?? DEFAULT_SCROLL_ANIMATION_DURATION;
+  if (duration <= 0) {
+    return null;
+  }
+  return {
+    duration,
+    easing: animation.easing ?? "ease-out",
+    flightArc: animation.flightArc ?? 0,
+    onFrame: animation.onFrame,
+    onComplete: animation.onComplete,
+  };
 };
 
 /** Eases the viewport from its current position to `target` over `duration`,
@@ -332,7 +405,8 @@ const resolveAnimationDuration = (
 const animateToViewport = (
   from: Viewport,
   target: Viewport,
-  duration: number,
+  config: NonNullable<ReturnType<typeof resolveAnimationConfig>>,
+  viewportSize: { width: number; height: number },
   key: AnimationKey,
   scheduler: AnimationScheduler,
   onFrame: (
@@ -347,18 +421,29 @@ const animateToViewport = (
     key,
     ({ deltaTime, state }) => {
       const elapsed = (state?.elapsed ?? 0) + deltaTime;
-      const progress = Math.min(elapsed / duration, 1);
-      const factor = easeOut(clamp(progress, 0, 1));
+      const progress = Math.min(elapsed / config.duration, 1);
+      const factor = applyCameraEasing(progress, config.easing);
 
       if (progress < 1) {
         onFrame({
-          ...interpolateViewport({ from, target, factor }),
+          ...interpolateViewport({
+            from,
+            target,
+            factor,
+            progress,
+            flightArc: config.flightArc,
+            viewportWidth: viewportSize.width,
+            viewportHeight: viewportSize.height,
+          }),
           shouldCacheIgnoreZoom: true,
         });
+        config.onFrame?.(progress, factor);
         return { elapsed };
       }
 
+      config.onFrame?.(1, 1);
       onComplete();
+      config.onComplete?.();
 
       return null;
     },
@@ -786,7 +871,7 @@ export class AppViewport {
       bounds,
       { fit, offsets, lock },
     );
-    const duration = resolveAnimationDuration(animation);
+    const animConfig = resolveAnimationConfig(animation);
     const from = {
       scrollX: this.app.state.scrollX,
       scrollY: this.app.state.scrollY,
@@ -799,11 +884,15 @@ export class AppViewport {
     AnimationController.cancel(this.snapBackAnimationKey);
     this.snapBackDebounced.cancel();
 
-    if (duration === null) {
+    if (animConfig === null) {
       this.app.setState({
         ...viewportUpdate,
         shouldCacheIgnoreZoom: false,
       });
+      if (animation && typeof animation === "object") {
+        animation.onFrame?.(1, 1);
+        animation.onComplete?.();
+      }
       return;
     }
 
@@ -822,7 +911,8 @@ export class AppViewport {
     animateToViewport(
       from,
       viewportUpdate,
-      duration,
+      animConfig,
+      { width: this.app.state.width, height: this.app.state.height },
       this.scrollToContentAnimationKey,
       this.app.ownerWindow,
       (state) => {

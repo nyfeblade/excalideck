@@ -22,6 +22,8 @@ import {
 
 import {
   getRenderElementWithPositionOverride,
+  isFrameLikeElement,
+  renderSlideFrameSurface,
   resolveElementRenderState,
   renderElement,
   withSavedContext,
@@ -500,6 +502,7 @@ const prepareStaticScene = ({
     renderState: ElementRenderState,
   ) => {
     if (
+      renderState.ignoreFrameClip ||
       !(element.frameId || appState.frameToHighlight?.id) ||
       !appState.frameRendering.enabled ||
       !appState.frameRendering.clip ||
@@ -531,6 +534,28 @@ const prepareStaticScene = ({
     ) {
       frameClip(frame, context, renderConfig, appState);
     }
+  };
+
+  const slideSurfaces: StaticSceneLayer = {
+    elements: visibleElements.filter(
+      (el) =>
+        isFrameLikeElement(el) &&
+        Boolean((el.customData as Record<string, any> | undefined)?.excalideck?.isSlide),
+    ),
+    draw: (element) => {
+      try {
+        const renderState = getRenderState(element);
+        renderSlideFrameSurface(
+          element,
+          context,
+          appState,
+          renderState,
+          isExporting,
+        );
+      } catch (error: any) {
+        logElementRenderError(error, element);
+      }
+    },
   };
 
   const content: StaticSceneLayer = {
@@ -676,7 +701,7 @@ const prepareStaticScene = ({
       }
     },
   };
-  return [content, embeds, pending];
+  return [slideSurfaces, content, embeds, pending];
 };
 
 const _renderStaticScene = (config: StaticSceneRenderConfig) => {

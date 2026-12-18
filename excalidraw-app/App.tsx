@@ -45,6 +45,7 @@ import {
   exportToPlus,
   share,
   youtubeIcon,
+  presentationIcon,
 } from "@excalidraw/excalidraw/components/icons";
 import { isElementLink } from "@excalidraw/element";
 import {
@@ -147,8 +148,22 @@ import { fontProviders } from "./data/googleFonts";
 
 import "./index.scss";
 
-import { ExcalidrawPlusPromoBanner } from "./components/ExcalidrawPlusPromoBanner";
 import { AppSidebar } from "./components/AppSidebar";
+import {
+  ExcalideckOverlayHost,
+  useExcalideckController,
+} from "./deck/ExcalideckController";
+import { DeckTopBar } from "./deck/components/DeckTopBar";
+import { PresenterConsole } from "./deck/components/PresenterConsole";
+import { loadShowcaseDeck } from "./deck/showcaseDeck";
+import {
+  autoAnimateModalOpenAtom,
+  deckExportModalOpenAtom,
+  deckGeneratorOpenAtom,
+  deckSceneRevisionAtom,
+  deckSettingsAtom,
+  importModalOpenAtom,
+} from "./deck/store";
 
 import type { CollabAPI } from "./collab/Collab";
 
@@ -472,6 +487,26 @@ const ExcalidrawWrapper = () => {
   // collaborators for exercising avatar/UserList UI without a real
   // collab room
   useSimulatedCollaborators(excalidrawAPI);
+
+  const deckActions = useExcalideckController(excalidrawAPI);
+  const deckSettings = useAtomValue(deckSettingsAtom);
+  const [, setAutoAnimateOpen] = useAtom(autoAnimateModalOpenAtom);
+  const [, setImportExcalidrawOpen] = useAtom(importModalOpenAtom);
+  const [, setDeckGeneratorOpen] = useAtom(deckGeneratorOpenAtom);
+  const [, setDeckExportOpen] = useAtom(deckExportModalOpenAtom);
+  const [, bumpDeckRevision] = useAtom(deckSceneRevisionAtom);
+
+  const handleLoadShowcaseDeck = useCallback(() => {
+    if (!excalidrawAPI) {
+      return;
+    }
+    loadShowcaseDeck(excalidrawAPI, deckSettings);
+    bumpDeckRevision((n) => n + 1);
+    excalidrawAPI.setToast({
+      message: "Loaded 7-slide Excalideck Showcase Deck!",
+      duration: 2800,
+    });
+  }, [excalidrawAPI, deckSettings, bumpDeckRevision]);
 
   // ---------------------------------------------------------------------------
   // Hoisted loadImages
@@ -1020,17 +1055,20 @@ const ExcalidrawWrapper = () => {
           }
         }}
       >
+        {excalidrawAPI && (
+          <Region area="top-left">
+            <Region.Item priority={12} mobile="hide">
+              <DeckTopBar
+                api={excalidrawAPI}
+                slides={deckActions.slides}
+                onStartPresent={deckActions.startPresent}
+                onEnterOverview={deckActions.enterOverview}
+              />
+            </Region.Item>
+          </Region>
+        )}
         {collabAPI && isCollabAvailable && (
           <Region area="top-right">
-            {/* not while collaborating (the collaborator list needs the
-                room); first to go once it doesn't fit */}
-            {!isCollaborating && (
-              <Region.Item collapse="hide" priority={1} mobile="hide">
-                <ExcalidrawPlusPromoBanner
-                  isSignedIn={isExcalidrawPlusSignedUser}
-                />
-              </Region.Item>
-            )}
             {collabError.message && (
               <Region.Item mobile="hide">
                 <CollabError collabError={collabError} />
@@ -1056,6 +1094,13 @@ const ExcalidrawWrapper = () => {
           isCollabEnabled={isCollabAvailable}
           theme={appTheme}
           refresh={() => forceRefresh((prev) => !prev)}
+          onPresentDeck={() => deckActions.startPresent(0, false)}
+          onOpenPresenterConsole={() => deckActions.startPresent(0, true)}
+          onOpenAutoAnimator={() => setAutoAnimateOpen(true)}
+          onOpenExcalidrawImporter={() => setImportExcalidrawOpen(true)}
+          onOpenMarkdownGenerator={() => setDeckGeneratorOpen(true)}
+          onOpenDeckExport={() => setDeckExportOpen(true)}
+          onLoadShowcaseDeck={handleLoadShowcaseDeck}
         />
         <AppWelcomeScreen
           onCollabDialogOpen={onCollabDialogOpen}
@@ -1123,7 +1168,7 @@ const ExcalidrawWrapper = () => {
           }}
         />
 
-        <AppSidebar />
+        <AppSidebar excalidrawAPI={excalidrawAPI} deckActions={deckActions} />
 
         {errorMessage && (
           <ErrorDialog onClose={() => setErrorMessage("")}>
@@ -1133,6 +1178,77 @@ const ExcalidrawWrapper = () => {
 
         <CommandPalette
           customCommandPaletteItems={[
+            {
+              label: "Excalideck: Present Spatial Deck",
+              category: DEFAULT_CATEGORIES.app,
+              predicate: () => deckActions.slides.length > 0,
+              keywords: ["present", "slides", "deck", "play", "keynote", "stage"],
+              icon: presentationIcon,
+              perform: () => deckActions.startPresent(0, false),
+            },
+            {
+              label: "Excalideck: Open Dual-Screen Presenter Console",
+              category: DEFAULT_CATEGORIES.app,
+              predicate: () => deckActions.slides.length > 0,
+              keywords: ["presenter", "notes", "console", "timer", "second screen"],
+              icon: presentationIcon,
+              perform: () => deckActions.startPresent(0, true),
+            },
+            {
+              label: "Excalideck: Bird's-Eye Spatial Overview Map",
+              category: DEFAULT_CATEGORIES.app,
+              predicate: () => deckActions.slides.length > 0,
+              keywords: ["overview", "map", "grid", "spatial", "slides"],
+              icon: presentationIcon,
+              perform: () => deckActions.enterOverview(),
+            },
+            {
+              label: "Excalideck: Automatica — Auto-Animate Slide or Deck",
+              category: DEFAULT_CATEGORIES.app,
+              predicate: () => deckActions.slides.length > 0,
+              keywords: [
+                "auto",
+                "animate",
+                "automatica",
+                "magic",
+                "choreograph",
+                "draw-on",
+              ],
+              icon: presentationIcon,
+              perform: () => setAutoAnimateOpen(true),
+            },
+            {
+              label: "Excalideck: Import Drawing from excalidraw.com (Link / File)",
+              category: DEFAULT_CATEGORIES.app,
+              predicate: true,
+              keywords: ["import", "excalidraw.com", "link", "file", "png", "svg"],
+              icon: ExcalLogo,
+              perform: () => setImportExcalidrawOpen(true),
+            },
+            {
+              label: "Excalideck: Generate Deck from Markdown / Mermaid",
+              category: DEFAULT_CATEGORIES.app,
+              predicate: true,
+              keywords: ["markdown", "mermaid", "generate", "ai", "deck", "slides"],
+              icon: ExcalLogo,
+              perform: () => setDeckGeneratorOpen(true),
+            },
+            {
+              label: "Excalideck: Export Deck (PPTX / PDF / Standalone HTML / ZIP)",
+              category: DEFAULT_CATEGORIES.export,
+              predicate: () => deckActions.slides.length > 0,
+              keywords: ["pptx", "powerpoint", "pdf", "html", "zip", "export", "deck"],
+              icon: presentationIcon,
+              perform: () => setDeckExportOpen(true),
+            },
+            {
+              label: "Excalideck: Load 7-Slide Interactive Showcase Deck",
+              category: DEFAULT_CATEGORIES.app,
+              predicate: true,
+              keywords: ["showcase", "demo", "example", "magic move", "deck"],
+              icon: ExcalLogo,
+              perform: handleLoadShowcaseDeck,
+            },
             {
               label: t("labels.liveCollaboration"),
               category: DEFAULT_CATEGORIES.app,
@@ -1320,6 +1436,9 @@ const ExcalidrawWrapper = () => {
             ref={debugCanvasRef}
           />
         )}
+        {excalidrawAPI && (
+          <ExcalideckOverlayHost api={excalidrawAPI} actions={deckActions} />
+        )}
       </Excalidraw>
     </div>
   );
@@ -1330,6 +1449,12 @@ const ExcalidrawApp = () => {
     window.location.pathname === APP_ROUTES.excalidrawPlusExport;
   if (isCloudExportWindow) {
     return <ExcalidrawPlusIframeExport />;
+  }
+
+  const isPresenterConsole =
+    new URLSearchParams(window.location.search).get("presenter") === "1";
+  if (isPresenterConsole) {
+    return <PresenterConsole />;
   }
 
   return (

@@ -24,4 +24,5 @@ coverage
 dev-dist
 html
 meta*.json
+pages-dist
 .claude

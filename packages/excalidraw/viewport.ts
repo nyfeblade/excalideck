@@ -46,8 +46,22 @@ type ZoomOptions = {
   nextZoom: NormalizedZoomValue;
 };
 
+export type CameraEasing =
+  | "ease-out"
+  | "ease-in-out"
+  | "expo-out"
+  | "spring"
+  | "linear";
+
 export type AnimationOptions = {
   duration?: number;
+  easing?: CameraEasing;
+  /** Parabolic zoom-out flight arc strength (0 = direct, 0.25–0.7 = cinematic zoom-out & dive swoop). */
+  flightArc?: number;
+  /** Called each animation frame with raw linear progress (0–1) and eased factor. */
+  onFrame?: (progress: number, factor: number) => void;
+  /** Called once when the viewport animation completes. */
+  onComplete?: () => void;
 };
 
 export type SetViewportRect = {

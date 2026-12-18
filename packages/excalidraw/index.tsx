@@ -543,6 +543,7 @@ export type {
 } from "./types";
 
 export { zoomToFitBounds, DEFAULT_OVERSCROLL } from "./viewport";
+export type { CameraEasing } from "./viewport";
 
 export {
   COLLAB_UPDATE_INTERVAL,
