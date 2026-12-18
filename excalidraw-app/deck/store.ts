@@ -42,10 +42,11 @@ const loadInitialDeckSettings = (): DeckSettings => {
 
 export const persistDeckSettings = (settings: DeckSettings) => {
   try {
-    window.localStorage.setItem(
-      DECK_SETTINGS_STORAGE_KEY,
-      JSON.stringify(settings),
-    );
+    const serialized = JSON.stringify(settings);
+    if (window.localStorage.getItem(DECK_SETTINGS_STORAGE_KEY) === serialized) {
+      return;
+    }
+    window.localStorage.setItem(DECK_SETTINGS_STORAGE_KEY, serialized);
   } catch {
     // ignore quota errors
   }

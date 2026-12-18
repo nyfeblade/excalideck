@@ -278,17 +278,31 @@ export const CameraPathOverlay: React.FC<{
     }
   }, [api, slides, mode, showPaths, showBadges, theme, scrollXVal, scrollYVal, zoomVal]);
 
-  // Repaint on scroll/zoom, scene updates, window resize, and mode changes!
+  // Repaint on scroll/zoom, scene updates, window resize, and mode changes — coalesced via rAF!
   useEffect(() => {
+    let rafId: number | null = null;
+    const scheduleDraw = () => {
+      if (rafId !== null) {
+        return;
+      }
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        drawOverlay();
+      });
+    };
+
     drawOverlay();
-    const unsubScroll = api.onScrollChange(() => drawOverlay());
-    const unsubChange = api.onChange(() => drawOverlay());
-    const onResize = () => drawOverlay();
+    const unsubScroll = api.onScrollChange(scheduleDraw);
+    const unsubChange = api.onChange(scheduleDraw);
+    const onResize = () => scheduleDraw();
     window.addEventListener("resize", onResize);
     return () => {
       unsubScroll();
       unsubChange();
       window.removeEventListener("resize", onResize);
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+      }
     };
   }, [api, drawOverlay]);
 

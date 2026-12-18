@@ -161,6 +161,10 @@ export type PresenterSyncMessage =
       sessionId: string;
     }
   | {
+      type: "PRESENTER_DISCONNECT";
+      sessionId: string;
+    }
+  | {
       type: "CMD_NEXT";
       sessionId: string;
     }

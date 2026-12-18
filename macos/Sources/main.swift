@@ -1,5 +1,6 @@
 import Cocoa
 import Network
+import SQLite3
 import UniformTypeIdentifiers
 import WebKit
 
@@ -229,6 +230,9 @@ final class ExcalideckAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
       fatalError("Missing bundled web resources in Excalideck.app/Contents/Resources/web")
     }
 
+    // Reclaim any bloated WebKit SQLite WAL files BEFORE WKWebView opens WebsiteData
+    checkpointBloatedWebKitLocalStorageWAL()
+
     server = StaticHTTPServer(rootURL: resourceURL)
     let port = server.start()
     baseURL = URL(string: "http://127.0.0.1:\(port)/")!
@@ -236,6 +240,43 @@ final class ExcalideckAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
     sharedConfig = makeWebViewConfiguration()
     buildMenuBar()
     openMainWindow()
+  }
+
+  /// Checkpoints and truncates any WebKit LocalStorage SQLite WAL file > 4 MB
+  /// before WKWebView starts up, reclaiming disk space from older builds safely.
+  private func checkpointBloatedWebKitLocalStorageWAL() {
+    let fm = FileManager.default
+    guard let bundleId = Bundle.main.bundleIdentifier,
+          let libURL = fm.urls(for: .libraryDirectory, in: .userDomainMask).first else {
+      return
+    }
+    let dataRoot = libURL
+      .appendingPathComponent("WebKit")
+      .appendingPathComponent(bundleId)
+      .appendingPathComponent("WebsiteData")
+    guard fm.fileExists(atPath: dataRoot.path),
+          let enumerator = fm.enumerator(
+            at: dataRoot,
+            includingPropertiesForKeys: [.fileSizeKey],
+            options: [.skipsHiddenFiles]
+          ) else {
+      return
+    }
+    for case let fileURL as URL in enumerator {
+      guard fileURL.lastPathComponent == "localstorage.sqlite3" else { continue }
+      let walPath = fileURL.path + "-wal"
+      guard let attrs = try? fm.attributesOfItem(atPath: walPath),
+            let walSize = attrs[.size] as? NSNumber,
+            walSize.int64Value > 4 * 1024 * 1024 else {
+        continue
+      }
+      var db: OpaquePointer?
+      if sqlite3_open_v2(fileURL.path, &db, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK {
+        sqlite3_busy_timeout(db, 1500)
+        sqlite3_exec(db, "PRAGMA wal_checkpoint(TRUNCATE);", nil, nil, nil)
+        sqlite3_close(db)
+      }
+    }
   }
 
   func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -252,6 +293,17 @@ final class ExcalideckAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
   }
 
   func applicationWillTerminate(_ notification: Notification) {
+    // Tear down WebViews cleanly before stopping the loopback server so WebKit
+    // flushes pending IndexedDB writes and checkpoints SQLite WAL files.
+    for win in childWindows {
+      win.close()
+    }
+    childWindows.removeAll()
+    mainWebView?.stopLoading()
+    mainWebView?.removeFromSuperview()
+    mainWebView = nil
+    mainWindow?.close()
+    mainWindow = nil
     server?.stop()
   }
 

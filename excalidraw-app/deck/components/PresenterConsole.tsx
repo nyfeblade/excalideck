@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
-  DECK_SNAPSHOT_STORAGE_KEY,
   DECK_SYNC_CHANNEL_NAME,
   getOrCreateDeckSessionId,
 } from "../store";
@@ -152,30 +151,11 @@ export const PresenterConsole: React.FC = () => {
     channelRef.current?.postMessage(msg);
   }, []);
 
-  // Hydrate initial state from localStorage snapshot + connect BroadcastChannel
+  // Connect live BroadcastChannel to main Excalideck stage (zero localStorage bloat!)
   useEffect(() => {
-    try {
-      const cached = window.localStorage.getItem(DECK_SNAPSHOT_STORAGE_KEY);
-      if (cached) {
-        const parsed = JSON.parse(cached) as Extract<
-          PresenterSyncMessage,
-          { type: "DECK_SYNC" }
-        >;
-        if (parsed && parsed.type === "DECK_SYNC") {
-          setDeckTitle(parsed.deckTitle);
-          setSlides(parsed.slides);
-          setCurrentSlideIndex(parsed.currentSlideIndex);
-          setCurrentStep(parsed.currentStep);
-          setStageTool(parsed.stageTool);
-          setConnected(true);
-        }
-      }
-    } catch {
-      // ignore
-    }
-
     const ch = new BroadcastChannel(DECK_SYNC_CHANNEL_NAME);
     channelRef.current = ch;
+    let receivedSync = false;
 
     ch.onmessage = (event: MessageEvent<PresenterSyncMessage>) => {
       const msg = event.data;
@@ -183,6 +163,7 @@ export const PresenterConsole: React.FC = () => {
         return;
       }
       if (msg.type === "DECK_SYNC") {
+        receivedSync = true;
         setDeckTitle(msg.deckTitle);
         setSlides(msg.slides);
         setCurrentSlideIndex(msg.currentSlideIndex);
@@ -192,12 +173,39 @@ export const PresenterConsole: React.FC = () => {
       }
     };
 
-    ch.postMessage({
-      type: "REQUEST_SYNC",
-      sessionId,
-    } satisfies PresenterSyncMessage);
+    const requestSync = () => {
+      ch.postMessage({
+        type: "REQUEST_SYNC",
+        sessionId,
+      } satisfies PresenterSyncMessage);
+    };
+    requestSync();
+
+    // Retry briefly only until initial sync arrives (handles popup opening before main listener settles)
+    const retryId = window.setInterval(() => {
+      if (receivedSync) {
+        window.clearInterval(retryId);
+        return;
+      }
+      requestSync();
+    }, 900);
+
+    const notifyDisconnect = () => {
+      try {
+        ch.postMessage({
+          type: "PRESENTER_DISCONNECT",
+          sessionId,
+        } satisfies PresenterSyncMessage);
+      } catch {
+        // ignore if channel already closed
+      }
+    };
+    window.addEventListener("beforeunload", notifyDisconnect);
 
     return () => {
+      window.clearInterval(retryId);
+      window.removeEventListener("beforeunload", notifyDisconnect);
+      notifyDisconnect();
       ch.close();
       channelRef.current = null;
     };

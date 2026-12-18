@@ -1333,10 +1333,10 @@ export const setFeatureFlag = <F extends keyof FEATURE_FLAGS>(
       ...(featureFlags || DEFAULT_FEATURE_FLAGS),
       [flag]: value,
     };
-    localStorage.setItem(
-      FEATURE_FLAGS_STORAGE_KEY,
-      JSON.stringify(featureFlags),
-    );
+    const serialized = JSON.stringify(featureFlags);
+    if (localStorage.getItem(FEATURE_FLAGS_STORAGE_KEY) !== serialized) {
+      localStorage.setItem(FEATURE_FLAGS_STORAGE_KEY, serialized);
+    }
   } catch (e) {
     console.error("unable to set feature flag", e);
   }

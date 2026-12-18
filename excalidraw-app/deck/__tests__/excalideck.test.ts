@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   newArrowElement,
   newElement,
@@ -6,6 +6,11 @@ import {
   newTextElement,
 } from "@excalidraw/element";
 
+import {
+  __resetLocalDataDiffCacheForTests,
+  computeElementsSignature,
+  LocalData,
+} from "../../data/LocalData";
 import { computeEntranceOverride, deckAnimator } from "../animationEngine";
 import { analyzeAndChoreographSlide, runAutomaticaAnimator } from "../autoAnimator";
 import { resolveSlides } from "../deckEngine";
@@ -352,5 +357,61 @@ Note: Click through each step to draw arrows live.
       true,
     );
     expect(preEntry.get(t2.id)?.opacity).toBe(0);
+  });
+
+  it("diffs scene signatures cleanly and avoids redundant localStorage writes on idle ticks", async () => {
+    __resetLocalDataDiffCacheForTests();
+    localStorage.clear();
+    localStorage.setItem("excalideck-presenter-snapshot-v1", '{"huge":"blob"}');
+
+    const loaded = await LocalData.loadSceneFromStorage();
+    expect(loaded.elements).toEqual([]);
+    // Legacy multi-MB presenter snapshot key is purged immediately on startup
+    expect(localStorage.getItem("excalideck-presenter-snapshot-v1")).toBeNull();
+
+    const r1 = newElement({
+      type: "rectangle",
+      x: 10,
+      y: 20,
+      width: 200,
+      height: 100,
+    });
+    const sig1 = computeElementsSignature([r1]);
+    const sig2 = computeElementsSignature([{ ...r1 }]);
+    expect(sig1).toBe(sig2);
+
+    const r1Edited = { ...r1, version: r1.version + 1, versionNonce: r1.versionNonce + 7 };
+    expect(computeElementsSignature([r1Edited])).not.toBe(sig1);
+
+    const setItemSpy = vi.spyOn(window.localStorage, "setItem");
+    const appState: any = {
+      viewBackgroundColor: "#ffffff",
+      scrollX: 0,
+      scrollY: 0,
+      zoom: { value: 1 },
+      theme: "light",
+    };
+
+    LocalData.save([r1], appState, {}, () => {});
+    LocalData.flushSave();
+    await new Promise((r) => setTimeout(r, 30));
+    const writesAfterFirstSave = setItemSpy.mock.calls.length;
+    expect(writesAfterFirstSave).toBeGreaterThan(0);
+
+    // Repeated identical saves (e.g. idle ticks / pointer moves) must write ZERO times!
+    for (let i = 0; i < 10; i++) {
+      LocalData.save([{ ...r1 }], { ...appState }, {}, () => {});
+      LocalData.flushSave();
+    }
+    await new Promise((r) => setTimeout(r, 30));
+    expect(setItemSpy.mock.calls.length).toBe(writesAfterFirstSave);
+
+    // Editing an element should trigger a new save cleanly
+    LocalData.save([r1Edited], appState, {}, () => {});
+    LocalData.flushSave();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(setItemSpy.mock.calls.length).toBeGreaterThan(writesAfterFirstSave);
+
+    setItemSpy.mockRestore();
   });
 });

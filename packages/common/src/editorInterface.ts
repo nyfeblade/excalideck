@@ -213,7 +213,9 @@ const persistDesktopUIMode = (mode: EditorInterface["desktopUIMode"]) => {
     return;
   }
   try {
-    window.localStorage.setItem(DESKTOP_UI_MODE_STORAGE_KEY, mode);
+    if (window.localStorage.getItem(DESKTOP_UI_MODE_STORAGE_KEY) !== mode) {
+      window.localStorage.setItem(DESKTOP_UI_MODE_STORAGE_KEY, mode);
+    }
   } catch (error) {
     // ignore storage access issues (e.g., Safari private mode)
   }

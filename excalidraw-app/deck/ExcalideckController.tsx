@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useMemo, useRef } from "react";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 
 import { useAtom, useAtomValue } from "../app-jotai";
+import { computeElementsSignature } from "../data/LocalData";
 
 import { deckAnimator } from "./animationEngine";
 import { AutoAnimateModal } from "./components/AutoAnimateModal";
@@ -75,6 +76,9 @@ export const useExcalideckController = (
 
   const sessionId = useMemo(() => getOrCreateDeckSessionId(), []);
   const channelRef = useRef<BroadcastChannel | null>(null);
+  const lastSceneSigRef = useRef<string>("");
+  const presenterConnectedRef = useRef<boolean>(false);
+  const lastBroadcastKeyRef = useRef<string>("");
   const savedEditorPrefsRef = useRef<{
     viewModeEnabled: boolean;
     zenModeEnabled: boolean;
@@ -83,20 +87,37 @@ export const useExcalideckController = (
     frameClip: boolean;
   } | null>(null);
 
-  // Subscribe to Excalidraw scene changes cleanly (throttled via rAF/timer)
+  // Purge any legacy multi-MB presenter snapshot blob left in localStorage
+  useEffect(() => {
+    try {
+      window.localStorage.removeItem(DECK_SNAPSHOT_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  // Subscribe to Excalidraw scene changes ONLY when element structure/versions actually changed.
+  // Excalidraw's <App>.componentDidUpdate fires `onChange` on every React re-render — diffing
+  // the element signature prevents an infinite re-render + storage write loop while idle!
   useEffect(() => {
     if (!api) {
       return;
     }
+    lastSceneSigRef.current = computeElementsSignature(api.getSceneElements());
     let timer: number | null = null;
-    const unsub = api.onChange(() => {
-      if (timer !== null) {
+    const unsub = api.onChange((elements) => {
+      const nextSig = computeElementsSignature(elements);
+      if (nextSig === lastSceneSigRef.current) {
         return;
+      }
+      lastSceneSigRef.current = nextSig;
+      if (timer !== null) {
+        window.clearTimeout(timer);
       }
       timer = window.setTimeout(() => {
         timer = null;
         bumpRevision((n) => n + 1);
-      }, 140);
+      }, 180);
     });
     return () => {
       unsub();
@@ -111,18 +132,41 @@ export const useExcalideckController = (
     if (!api) {
       return;
     }
-    const timer = window.setTimeout(() => {
+    let cancelled = false;
+    let timer: number | null = null;
+    let attempts = 0;
+
+    const trySeedShowcase = () => {
+      if (cancelled) {
+        return;
+      }
+      // Wait for async IndexedDB scene hydration to finish before checking emptiness
+      if (api.getAppState().isLoading && attempts < 20) {
+        attempts++;
+        timer = window.setTimeout(trySeedShowcase, 120);
+        return;
+      }
       const elements = api.getSceneElements();
       const alreadySeeded = window.localStorage.getItem(FIRST_LOAD_FLAG_KEY);
       if (elements.length === 0 && !alreadySeeded) {
         window.localStorage.setItem(FIRST_LOAD_FLAG_KEY, "1");
         loadShowcaseDeck(api, settings);
+        lastSceneSigRef.current = computeElementsSignature(
+          api.getSceneElements(),
+        );
         bumpRevision((n) => n + 1);
         // Open the Excalideck sidebar tab so the user immediately sees the slides!
         api.toggleSidebar({ name: "default", tab: "presentation", force: true });
       }
-    }, 350);
-    return () => window.clearTimeout(timer);
+    };
+
+    timer = window.setTimeout(trySeedShowcase, 350);
+    return () => {
+      cancelled = true;
+      if (timer !== null) {
+        window.clearTimeout(timer);
+      }
+    };
     // Run only once when API mounts
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api]);
@@ -171,6 +215,7 @@ export const useExcalideckController = (
   );
 
   const openPresenterConsole = useCallback(() => {
+    presenterConnectedRef.current = true;
     const url = `${window.location.origin}${window.location.pathname}?presenter=1&session=${encodeURIComponent(
       sessionId,
     )}`;
@@ -479,55 +524,56 @@ export const useExcalideckController = (
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [startPresent]);
 
-  // BroadcastChannel Dual-Screen Presenter Console Sync
-  const broadcastSync = useCallback(async () => {
-    if (!api) {
-      return;
-    }
-    const list = slidesRef.current;
-    const snapshots: PresenterSlideSnapshot[] = await Promise.all(
-      list.map(async (s) => {
-        let thumb: string | undefined;
-        try {
-          thumb = await renderSlideThumbnailDataUrl(api, s, 640);
-        } catch {
-          thumb = undefined;
-        }
-        return {
-          id: s.id,
-          index: s.index,
-          title: s.title,
-          notes: s.data.notes,
-          transition: s.data.transition,
-          maxStep: s.maxStep,
-          skip: Boolean(s.data.skip),
-          thumbnailDataUrl: thumb,
-        };
-      }),
-    );
+  // BroadcastChannel Dual-Screen Presenter Console Sync (in-memory IPC ONLY — never writes to localStorage!)
+  const broadcastSync = useCallback(
+    async (force = false) => {
+      if (!api || (!presenterConnectedRef.current && !force)) {
+        return;
+      }
+      const list = slidesRef.current;
+      const syncKey = `${lastSceneSigRef.current}|${settings.title}|${list.length}|${slideIndexRef.current}|${stepRef.current}|${modeRef.current}|${stageTool}`;
+      if (!force && syncKey === lastBroadcastKeyRef.current) {
+        return;
+      }
+      lastBroadcastKeyRef.current = syncKey;
 
-    const payload: PresenterSyncMessage = {
-      type: "DECK_SYNC",
-      sessionId,
-      deckTitle: settings.title,
-      slides: snapshots,
-      currentSlideIndex: slideIndexRef.current,
-      currentStep: stepRef.current,
-      mode: modeRef.current,
-      stageTool,
-      timestamp: Date.now(),
-    };
-
-    channelRef.current?.postMessage(payload);
-    try {
-      window.localStorage.setItem(
-        DECK_SNAPSHOT_STORAGE_KEY,
-        JSON.stringify(payload),
+      const snapshots: PresenterSlideSnapshot[] = await Promise.all(
+        list.map(async (s) => {
+          let thumb: string | undefined;
+          try {
+            thumb = await renderSlideThumbnailDataUrl(api, s, 640);
+          } catch {
+            thumb = undefined;
+          }
+          return {
+            id: s.id,
+            index: s.index,
+            title: s.title,
+            notes: s.data.notes,
+            transition: s.data.transition,
+            maxStep: s.maxStep,
+            skip: Boolean(s.data.skip),
+            thumbnailDataUrl: thumb,
+          };
+        }),
       );
-    } catch {
-      // ignore storage quota errors on large image decks
-    }
-  }, [api, sessionId, settings.title, stageTool]);
+
+      const payload: PresenterSyncMessage = {
+        type: "DECK_SYNC",
+        sessionId,
+        deckTitle: settings.title,
+        slides: snapshots,
+        currentSlideIndex: slideIndexRef.current,
+        currentStep: stepRef.current,
+        mode: modeRef.current,
+        stageTool,
+        timestamp: Date.now(),
+      };
+
+      channelRef.current?.postMessage(payload);
+    },
+    [api, sessionId, settings.title, stageTool],
+  );
 
   useEffect(() => {
     if (!api) {
@@ -543,9 +589,15 @@ export const useExcalideckController = (
       }
       switch (msg.type) {
         case "REQUEST_SYNC":
-          broadcastSync();
+          presenterConnectedRef.current = true;
+          broadcastSync(true);
+          break;
+        case "PRESENTER_DISCONNECT":
+          presenterConnectedRef.current = false;
+          lastBroadcastKeyRef.current = "";
           break;
         case "CMD_NEXT":
+          presenterConnectedRef.current = true;
           if (modeRef.current === "edit") {
             startPresent(slideIndexRef.current, false);
           } else {
@@ -553,25 +605,32 @@ export const useExcalideckController = (
           }
           break;
         case "CMD_PREV":
+          presenterConnectedRef.current = true;
           prevStepOrSlide();
           break;
         case "CMD_GOTO":
+          presenterConnectedRef.current = true;
           goToSlide(msg.slideIndex, msg.step ?? 0);
           break;
         case "CMD_SET_TOOL":
+          presenterConnectedRef.current = true;
           setStageTool(msg.tool);
           break;
         case "CMD_TOGGLE_OVERVIEW":
+          presenterConnectedRef.current = true;
           enterOverview();
           break;
         case "CMD_UPDATE_NOTES":
+          presenterConnectedRef.current = true;
           updateSlideMetadata(api, msg.slideId, { notes: msg.notes });
           bumpRevision((n) => n + 1);
           break;
         case "CMD_CONFETTI":
+          presenterConnectedRef.current = true;
           triggerConfetti((n) => n + 1);
           break;
         case "REMOTE_POINTER":
+          presenterConnectedRef.current = true;
           setRemotePointer(
             msg.active
               ? { nx: msg.nx, ny: msg.ny, active: true, tool: msg.tool }
@@ -608,14 +667,14 @@ export const useExcalideckController = (
     };
   }, [mode]);
 
-  // Push fresh sync packet whenever slide, step, mode, or scene changes
+  // Push fresh sync packet ONLY while a Presenter Console window is connected
   useEffect(() => {
-    if (!api) {
+    if (!api || !presenterConnectedRef.current) {
       return;
     }
     const t = window.setTimeout(() => {
-      broadcastSync();
-    }, 120);
+      broadcastSync(false);
+    }, 250);
     return () => window.clearTimeout(t);
   }, [api, slides, currentSlideIndex, currentStep, mode, stageTool, broadcastSync]);
 

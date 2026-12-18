@@ -118,10 +118,7 @@ import {
 
 import { updateStaleImageStatuses } from "./data/FileManager";
 import { FileStatusStore } from "./data/fileStatusStore";
-import {
-  importFromLocalStorage,
-  importUsernameFromLocalStorage,
-} from "./data/localStorage";
+import { importUsernameFromLocalStorage } from "./data/localStorage";
 
 import { loadFilesFromFirebase } from "./data/firebase";
 import {
@@ -246,7 +243,7 @@ const initializeScene = async (opts: {
   );
   const externalUrlMatch = window.location.hash.match(/^#url=(.*)$/);
 
-  const localDataState = importFromLocalStorage();
+  const localDataState = await LocalData.loadSceneFromStorage();
 
   let scene: Omit<
     RestoredDataState,
@@ -640,19 +637,21 @@ const ExcalidrawWrapper = () => {
       ) {
         // don't sync if local state is newer or identical to browser state
         if (isBrowserStorageStateNewer(STORAGE_KEYS.VERSION_DATA_STATE)) {
-          const localDataState = importFromLocalStorage();
-          const username = importUsernameFromLocalStorage();
-          setLangCode(getPreferredLanguage());
-          excalidrawAPI.updateScene({
-            ...localDataState,
-            // a text edit goes on through the sync: its editor takes the
-            // synced text, or closes if the text is gone
-            appState: localDataState.appState && {
-              ...localDataState.appState,
-              editingTextElement:
-                excalidrawAPI.getAppState().editingTextElement,
-            },
-            captureUpdate: CaptureUpdateAction.NEVER,
+          LocalData.loadSceneFromStorage().then((localDataState) => {
+            const username = importUsernameFromLocalStorage();
+            setLangCode(getPreferredLanguage());
+            excalidrawAPI.updateScene({
+              ...localDataState,
+              // a text edit goes on through the sync: its editor takes the
+              // synced text, or closes if the text is gone
+              appState: localDataState.appState && {
+                ...localDataState.appState,
+                editingTextElement:
+                  excalidrawAPI.getAppState().editingTextElement,
+              },
+              captureUpdate: CaptureUpdateAction.NEVER,
+            });
+            collabAPI?.setUsername(username || "");
           });
           LibraryIndexedDBAdapter.load().then((data) => {
             if (data) {
@@ -661,7 +660,6 @@ const ExcalidrawWrapper = () => {
               });
             }
           });
-          collabAPI?.setUsername(username || "");
         }
 
         if (isBrowserStorageStateNewer(STORAGE_KEYS.VERSION_FILES)) {

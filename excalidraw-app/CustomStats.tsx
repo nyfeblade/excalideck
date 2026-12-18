@@ -16,15 +16,17 @@ import {
   getElementsStorageSize,
   getTotalStorageSize,
 } from "./data/localStorage";
+import { getIndexedSceneStorageSizes } from "./data/LocalData";
 
 type StorageSizes = { scene: number; total: number };
 
 const STORAGE_SIZE_TIMEOUT = 500;
 
 const getStorageSizes = debounce((cb: (sizes: StorageSizes) => void) => {
+  const { elementsBytes, appStateBytes } = getIndexedSceneStorageSizes();
   cb({
-    scene: getElementsStorageSize(),
-    total: getTotalStorageSize(),
+    scene: getElementsStorageSize(elementsBytes),
+    total: getTotalStorageSize(elementsBytes, appStateBytes),
   });
 }, STORAGE_SIZE_TIMEOUT);
 

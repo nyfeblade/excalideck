@@ -32,7 +32,11 @@ export class EditorLocalStorage {
     value: JSONValue,
   ) => {
     try {
-      window.localStorage.setItem(key, JSON.stringify(value));
+      const serialized = JSON.stringify(value);
+      if (window.localStorage.getItem(key) === serialized) {
+        return true;
+      }
+      window.localStorage.setItem(key, serialized);
       return true;
     } catch (error: any) {
       console.warn(`localStorage.setItem error: ${error.message}`);

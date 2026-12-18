@@ -75,6 +75,7 @@ swiftc \
   -framework WebKit \
   -framework Network \
   -framework UniformTypeIdentifiers \
+  -lsqlite3 \
   "$SCRIPT_DIR/Sources/main.swift" \
   -o "$APP_BUNDLE/Contents/MacOS/Excalideck"
 

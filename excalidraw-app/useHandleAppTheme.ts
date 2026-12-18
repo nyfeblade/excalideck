@@ -36,7 +36,13 @@ export const useHandleAppTheme = () => {
   }, [appTheme]);
 
   useLayoutEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.LOCAL_STORAGE_THEME, appTheme);
+    try {
+      if (localStorage.getItem(STORAGE_KEYS.LOCAL_STORAGE_THEME) !== appTheme) {
+        localStorage.setItem(STORAGE_KEYS.LOCAL_STORAGE_THEME, appTheme);
+      }
+    } catch {
+      // ignore storage access errors
+    }
 
     if (appTheme === "system") {
       setEditorTheme(

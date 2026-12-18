@@ -10,10 +10,11 @@ import { STORAGE_KEYS } from "../app_constants";
 
 export const saveUsernameToLocalStorage = (username: string) => {
   try {
-    localStorage.setItem(
-      STORAGE_KEYS.LOCAL_STORAGE_COLLAB,
-      JSON.stringify({ username }),
-    );
+    const serialized = JSON.stringify({ username });
+    if (localStorage.getItem(STORAGE_KEYS.LOCAL_STORAGE_COLLAB) === serialized) {
+      return;
+    }
+    localStorage.setItem(STORAGE_KEYS.LOCAL_STORAGE_COLLAB, serialized);
   } catch (error: any) {
     // Unable to access window.localStorage
     console.error(error);
@@ -73,8 +74,11 @@ export const importFromLocalStorage = () => {
   return { elements, appState };
 };
 
-export const getElementsStorageSize = () => {
+export const getElementsStorageSize = (indexedElementsBytes = 0) => {
   try {
+    if (indexedElementsBytes > 0) {
+      return indexedElementsBytes;
+    }
     const elements = localStorage.getItem(STORAGE_KEYS.LOCAL_STORAGE_ELEMENTS);
     const elementsSize = elements?.length || 0;
     return elementsSize;
@@ -84,15 +88,23 @@ export const getElementsStorageSize = () => {
   }
 };
 
-export const getTotalStorageSize = () => {
+export const getTotalStorageSize = (
+  indexedElementsBytes = 0,
+  indexedAppStateBytes = 0,
+) => {
   try {
-    const appState = localStorage.getItem(STORAGE_KEYS.LOCAL_STORAGE_APP_STATE);
+    const appStateSize =
+      indexedAppStateBytes ||
+      localStorage.getItem(STORAGE_KEYS.LOCAL_STORAGE_APP_STATE)?.length ||
+      0;
     const collab = localStorage.getItem(STORAGE_KEYS.LOCAL_STORAGE_COLLAB);
-
-    const appStateSize = appState?.length || 0;
     const collabSize = collab?.length || 0;
 
-    return appStateSize + collabSize + getElementsStorageSize();
+    return (
+      appStateSize +
+      collabSize +
+      getElementsStorageSize(indexedElementsBytes)
+    );
   } catch (error: any) {
     console.error(error);
     return 0;

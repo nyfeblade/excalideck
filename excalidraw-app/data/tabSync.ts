@@ -30,7 +30,10 @@ export const resetBrowserStateVersions = () => {
       LOCAL_STATE_VERSIONS,
     ) as BrowserStateTypes[]) {
       const timestamp = -1;
-      localStorage.setItem(key, JSON.stringify(timestamp));
+      const serialized = JSON.stringify(timestamp);
+      if (localStorage.getItem(key) !== serialized) {
+        localStorage.setItem(key, serialized);
+      }
       LOCAL_STATE_VERSIONS[key] = timestamp;
     }
   } catch (error) {
