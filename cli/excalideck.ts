@@ -41,6 +41,10 @@ import {
   parseUnifiedDiff,
   type PRKeynoteInput,
 } from "../excalidraw-app/deck/prKeynoteGenerator";
+import {
+  insertImportedPptxIntoDeck,
+  parsePptxBuffer,
+} from "../excalidraw-app/deck/pptxImporter";
 import { DECK_THEMES, getDeckTheme } from "../excalidraw-app/deck/themes";
 import {
   getElementDeckData,
@@ -306,7 +310,7 @@ const writeOutputs = (opts: {
     const htmlSlides = slides.map((s) => ({
       title: s.title,
       notes: s.data.notes || "",
-      svg: renderSlideToHeadlessSvg(s, opts.settings),
+      svg: renderSlideToHeadlessSvg(s, opts.settings, opts.files),
       bg: s.data.backgroundColor || theme.slideBg,
     }));
     const html = buildStandaloneHtmlDocument(opts.settings.title, htmlSlides);
@@ -347,11 +351,138 @@ const printCheckReportHuman = (report: DeckCheckReport, label: string) => {
 // Commands: build, check, pr, inspect
 // ============================================================================
 
-const runBuildCommand = (parsed: ParsedArgs) => {
+const runImportPptxCommand = async (parsed: ParsedArgs) => {
   const inputPath = parsed.positionals[0];
   if (!inputPath) {
-    console.error("Usage: excalideck build <input.md> [-o out.excalideck.json|out.html] [options]");
+    console.error(
+      "Usage: excalideck import <deck.pptx> [-o out.excalideck.json|out.html] [--animate light|balanced|none] [--check]",
+    );
     process.exit(1);
+  }
+  const absIn = path.resolve(inputPath);
+  if (!fs.existsSync(absIn)) {
+    console.error(`Input file not found: ${absIn}`);
+    process.exit(1);
+  }
+
+  const rawBytes = new Uint8Array(fs.readFileSync(absIn));
+  const stem = path.basename(absIn).replace(/\.pptx$/i, "");
+  const parsedPptx = await parsePptxBuffer(rawBytes, stem);
+
+  const themeId = normalizeTheme(parsed.flags.theme);
+  const title =
+    typeof parsed.flags.title === "string"
+      ? parsed.flags.title
+      : parsedPptx.title || stem;
+  const settings: DeckSettings = {
+    ...DEFAULT_CLI_SETTINGS,
+    title,
+    author:
+      typeof parsed.flags.author === "string"
+        ? parsed.flags.author
+        : parsedPptx.author,
+    themeId,
+    aspectRatio: parsedPptx.aspectRatio,
+    showSlideNumbers: !parsed.flags["no-numbers"],
+    footerText:
+      typeof parsed.flags.footer === "string"
+        ? parsed.flags.footer
+        : DEFAULT_CLI_SETTINGS.footerText,
+  };
+
+  const theme = getDeckTheme(themeId);
+  const harness = createHeadlessApi(theme.editorTheme);
+  const intensity = parsed.flags["no-animate"]
+    ? "none"
+    : parsed.flags.animate !== undefined
+    ? normalizeIntensity(parsed.flags.animate)
+    : "none";
+
+  const result = insertImportedPptxIntoDeck(harness.api, parsedPptx, settings, {
+    mode: "replace",
+    autoAnimate: intensity !== "none",
+    autoAnimateOptions:
+      intensity !== "none"
+        ? {
+            style: normalizeStyle(parsed.flags.style),
+            pacing: normalizePacing(parsed.flags.pacing),
+            intensity,
+            choreographTransitions: true,
+          }
+        : undefined,
+  });
+
+  if (typeof parsed.flags.layout === "string") {
+    const layout = parsed.flags.layout.toLowerCase() as SpatialLayoutPreset;
+    if (["strip", "grid", "spiral", "diagonal"].includes(layout)) {
+      arrangeSlidesSpatially(harness.api, layout, settings);
+    }
+  }
+
+  const elements = harness.getElements();
+  const checkReport = checkDeckScene(elements, settings, {
+    strict: Boolean(parsed.flags.strict),
+  });
+
+  const written = writeOutputs({
+    elements,
+    settings,
+    appState: harness.getAppState(),
+    files: harness.getFiles(),
+    outPath: typeof parsed.flags.out === "string" ? parsed.flags.out : undefined,
+    jsonOut:
+      typeof parsed.flags["json-out"] === "string"
+        ? parsed.flags["json-out"]
+        : undefined,
+    htmlOut:
+      typeof parsed.flags["html-out"] === "string"
+        ? parsed.flags["html-out"]
+        : undefined,
+    format:
+      typeof parsed.flags.format === "string" ? parsed.flags.format : undefined,
+    defaultStem: path.join(path.dirname(absIn), stem),
+  });
+
+  if (parsed.flags["report-json"] || parsed.flags.json) {
+    console.log(
+      JSON.stringify(
+        {
+          ok: parsed.flags.check || parsed.flags.strict ? checkReport.ok : true,
+          title: settings.title,
+          ...result,
+          outputs: written,
+          check: checkReport,
+        },
+        null,
+        2,
+      ),
+    );
+  } else {
+    console.log(
+      `Imported PowerPoint "${settings.title}" (${result.slidesImported} slides, ${result.elementsImported} elements, ${result.imagesImported} images, ${result.notesImported} notes, aspect=${result.aspectRatio})`,
+    );
+    for (const file of written) {
+      console.log(`  -> ${file}`);
+    }
+    if (parsed.flags.check || parsed.flags.strict || checkReport.summary.errors > 0) {
+      printCheckReportHuman(checkReport, path.basename(absIn));
+    }
+  }
+
+  if ((parsed.flags.check || parsed.flags.strict) && !checkReport.ok) {
+    process.exit(1);
+  }
+};
+
+const runBuildCommand = async (parsed: ParsedArgs) => {
+  const inputPath = parsed.positionals[0];
+  if (!inputPath) {
+    console.error("Usage: excalideck build <input.md | input.pptx> [-o out.excalideck.json|out.html] [options]");
+    process.exit(1);
+  }
+  if (/\.pptx$/i.test(inputPath)) {
+    await runImportPptxCommand(parsed);
+    return;
   }
   const absIn = path.resolve(inputPath);
   if (!fs.existsSync(absIn)) {
@@ -468,10 +599,10 @@ const runBuildCommand = (parsed: ParsedArgs) => {
   }
 };
 
-const runCheckCommand = (parsed: ParsedArgs) => {
+const runCheckCommand = async (parsed: ParsedArgs) => {
   const inputPath = parsed.positionals[0];
   if (!inputPath) {
-    console.error("Usage: excalideck check <deck.excalideck.json | deck.md> [--strict] [--json]");
+    console.error("Usage: excalideck check <deck.excalideck.json | deck.md | deck.pptx> [--strict] [--json]");
     process.exit(1);
   }
   const absIn = path.resolve(inputPath);
@@ -480,7 +611,6 @@ const runCheckCommand = (parsed: ParsedArgs) => {
     process.exit(1);
   }
 
-  const rawText = fs.readFileSync(absIn, "utf8");
   let elements: ExcalidrawElement[] = [];
   let settings: DeckSettings = {
     ...DEFAULT_CLI_SETTINGS,
@@ -488,11 +618,29 @@ const runCheckCommand = (parsed: ParsedArgs) => {
     aspectRatio: normalizeAspect(parsed.flags.aspect),
   };
 
-  if (/\.md$/i.test(absIn)) {
+  if (/\.pptx$/i.test(absIn)) {
+    const parsedPptx = await parsePptxBuffer(
+      new Uint8Array(fs.readFileSync(absIn)),
+      path.basename(absIn).replace(/\.pptx$/i, ""),
+    );
+    settings = {
+      ...settings,
+      title: parsedPptx.title,
+      aspectRatio: parsedPptx.aspectRatio,
+    };
+    const harness = createHeadlessApi(getDeckTheme(settings.themeId).editorTheme);
+    insertImportedPptxIntoDeck(harness.api, parsedPptx, settings, {
+      mode: "replace",
+      autoAnimate: false,
+    });
+    elements = harness.getElements();
+  } else if (/\.md$/i.test(absIn)) {
+    const rawText = fs.readFileSync(absIn, "utf8");
     const harness = createHeadlessApi(getDeckTheme(settings.themeId).editorTheme);
     generateDeckFromMarkdown(harness.api, rawText, settings, "replace");
     elements = harness.getElements();
   } else {
+    const rawText = fs.readFileSync(absIn, "utf8");
     const json = JSON.parse(rawText);
     if (!Array.isArray(json.elements)) {
       console.error("Invalid Excalideck JSON: missing `elements` array.");
@@ -727,8 +875,9 @@ const printHelp = () => {
   console.log(`Excalideck Headless CLI — Build, verify, and ship spatial decks without a browser
 
 USAGE
-  excalideck build <deck.md> [options]       Build .excalideck.json and/or standalone .html from Markdown + Mermaid
-  excalideck check <deck.json|deck.md>       Flag overlapping boxes, clipped text, out-of-frame elements & step gaps
+  excalideck build <deck.md|deck.pptx>       Build .excalideck.json and/or standalone .html from Markdown, Mermaid, or PowerPoint
+  excalideck import <deck.pptx> [options]    Convert PowerPoint (.pptx) slides, shapes, text, images & notes to Excalideck
+  excalideck check <json|md|pptx>            Flag overlapping boxes, clipped text, out-of-frame elements & step gaps
   excalideck pr <url|patch|--git|--demo>     Generate a "Fly Through Any PR" spatial keynote with Zoom-Dive & Magic Move
   excalideck inspect <deck.excalideck.json>  Print slide order, transitions, build steps, portals & notes
 
@@ -768,10 +917,13 @@ const main = async () => {
 
   switch (parsed.command) {
     case "build":
-      runBuildCommand(parsed);
+      await runBuildCommand(parsed);
+      break;
+    case "import":
+      await runImportPptxCommand(parsed);
       break;
     case "check":
-      runCheckCommand(parsed);
+      await runCheckCommand(parsed);
       break;
     case "pr":
       await runPRCommand(parsed);

@@ -27,6 +27,10 @@ import {
   type EmbedPlayerConfig,
   type ExcalideckJsonPayload,
 } from "./embedPlayer";
+import {
+  insertImportedPptxIntoDeck,
+  loadFromPptxFile,
+} from "./pptxImporter";
 import { loadShowcaseDeck } from "./showcaseDeck";
 import {
   DECK_SNAPSHOT_STORAGE_KEY,
@@ -39,6 +43,7 @@ import {
   deckSettingsAtom,
   embedStatusAtom,
   getOrCreateDeckSessionId,
+  persistDeckSettings,
   presentationModeAtom,
   remotePointerAtom,
   replayBannerAtom,
@@ -580,6 +585,92 @@ export const useExcalideckController = (
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [startPresent]);
+
+  // Global drag-and-drop support for .pptx PowerPoint files straight onto the canvas!
+  useEffect(() => {
+    if (!api || embedConfig.embed) {
+      return;
+    }
+    const onDrop = async (e: DragEvent) => {
+      if (modeRef.current !== "edit") {
+        return;
+      }
+      const files = Array.from(e.dataTransfer?.files ?? []);
+      const pptxFile = files.find((f) =>
+        f.name.toLowerCase().endsWith(".pptx"),
+      );
+      if (!pptxFile) {
+        return;
+      }
+      // Don't double-handle if the user dropped inside the Import modal itself
+      const targetEl = e.target as HTMLElement | null;
+      if (targetEl?.closest(".excalideck-modal")) {
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+
+      api.setToast({
+        message: `Importing PowerPoint slides from ${pptxFile.name}…`,
+        duration: 2400,
+      });
+      try {
+        const parsed = await loadFromPptxFile(pptxFile);
+        const nextSettings = {
+          ...settingsRef.current,
+          title: parsed.title || settingsRef.current.title,
+          author: parsed.author || settingsRef.current.author,
+          aspectRatio: parsed.aspectRatio,
+        };
+        settingsRef.current = nextSettings;
+        setSettings(nextSettings);
+        persistDeckSettings(nextSettings);
+
+        const result = insertImportedPptxIntoDeck(api, parsed, nextSettings, {
+          mode: "replace",
+          autoAnimate: false,
+        });
+        lastSceneSigRef.current = computeElementsSignature(
+          api.getSceneElements(),
+        );
+        bumpRevision((n) => n + 1);
+        if (result.firstSlideId) {
+          setActiveSlideId(result.firstSlideId);
+          const nextSlides = resolveSlides(
+            api.getSceneElements(),
+            nextSettings,
+          );
+          const first = nextSlides.find((s) => s.id === result.firstSlideId);
+          if (first) {
+            window.setTimeout(() => {
+              api.setViewport({
+                target: first.frame,
+                fit: "contain",
+                offsets: { top: 76, right: 320, bottom: 72, left: 32 },
+                animation: { duration: 460, easing: "expo-out" },
+              });
+            }, 40);
+          }
+        }
+        api.setToast({
+          message: `Imported ${result.slidesImported} PowerPoint slide${
+            result.slidesImported === 1 ? "" : "s"
+          } (${result.elementsImported} elements${
+            result.notesImported > 0 ? `, ${result.notesImported} notes` : ""
+          })!`,
+          duration: 3800,
+        });
+      } catch (err: any) {
+        api.setToast({
+          message: err?.message || "Failed to import .pptx presentation.",
+          duration: 4000,
+        });
+      }
+    };
+
+    window.addEventListener("drop", onDrop, true);
+    return () => window.removeEventListener("drop", onDrop, true);
+  }, [api, bumpRevision, embedConfig.embed, setActiveSlideId, setSettings]);
 
   // BroadcastChannel Dual-Screen Presenter Console Sync (in-memory IPC ONLY — never writes to localStorage!)
   const broadcastSync = useCallback(

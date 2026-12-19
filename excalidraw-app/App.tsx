@@ -163,6 +163,7 @@ import {
   deckGeneratorOpenAtom,
   deckSceneRevisionAtom,
   deckSettingsAtom,
+  importModalInitialTabAtom,
   importModalOpenAtom,
   prKeynoteModalOpenAtom,
 } from "./deck/store";
@@ -528,6 +529,7 @@ const ExcalidrawWrapper = () => {
   const deckSettings = useAtomValue(deckSettingsAtom);
   const [, setAutoAnimateOpen] = useAtom(autoAnimateModalOpenAtom);
   const [, setImportExcalidrawOpen] = useAtom(importModalOpenAtom);
+  const [, setImportModalTab] = useAtom(importModalInitialTabAtom);
   const [, setDeckGeneratorOpen] = useAtom(deckGeneratorOpenAtom);
   const [, setPrKeynoteOpen] = useAtom(prKeynoteModalOpenAtom);
   const [, setDeckExportOpen] = useAtom(deckExportModalOpenAtom);
@@ -1284,12 +1286,26 @@ const ExcalidrawWrapper = () => {
               perform: () => setAutoAnimateOpen(true),
             },
             {
+              label: "Excalideck: Import PowerPoint (.pptx) Presentation",
+              category: DEFAULT_CATEGORIES.app,
+              predicate: true,
+              keywords: ["import", "pptx", "powerpoint", "slides", "keynote", "deck"],
+              icon: presentationIcon,
+              perform: () => {
+                setImportModalTab("pptx");
+                setImportExcalidrawOpen(true);
+              },
+            },
+            {
               label: "Excalideck: Import Drawing from excalidraw.com (Link / File)",
               category: DEFAULT_CATEGORIES.app,
               predicate: true,
               keywords: ["import", "excalidraw.com", "link", "file", "png", "svg"],
               icon: ExcalLogo,
-              perform: () => setImportExcalidrawOpen(true),
+              perform: () => {
+                setImportModalTab("link");
+                setImportExcalidrawOpen(true);
+              },
             },
             {
               label: "Excalideck: Generate Deck from Markdown / Mermaid",

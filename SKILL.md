@@ -24,7 +24,14 @@ node cli/excalideck.mjs build deck.md \
   --animate light \
   --check --strict
 
-# Check an existing .excalideck.json or .md for overlapping boxes, clipped text, or out-of-frame elements
+# Convert a PowerPoint (.pptx) deck (editable shapes, text, images, tables & speaker notes) into Excalideck
+node cli/excalideck.mjs import slides.pptx \
+  --json-out dist/slides.excalideck.json \
+  --html-out dist/slides.html \
+  --animate light \
+  --check
+
+# Check an existing .excalideck.json, .md, or .pptx for overlapping boxes, clipped text, or out-of-frame elements
 node cli/excalideck.mjs check dist/deck.excalideck.json --strict --json
 
 # Generate a "Fly Through Any PR" spatial keynote from a GitHub PR, local git range, or patch file

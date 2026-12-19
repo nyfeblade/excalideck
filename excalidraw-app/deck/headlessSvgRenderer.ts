@@ -6,6 +6,7 @@ import {
 } from "@excalidraw/element";
 
 import type { NonDeletedExcalidrawElement } from "@excalidraw/element/types";
+import type { BinaryFileData } from "@excalidraw/excalidraw/types";
 
 import { getDeckTheme } from "./themes";
 import type { DeckSettings, ResolvedSlide, SlidePattern } from "./types";
@@ -72,6 +73,7 @@ const renderElementSvg = (
   fy: number,
   markerId: string,
   hachureId: string,
+  files?: Record<string, BinaryFileData>,
 ): string => {
   const x = el.x - fx;
   const y = el.y - fy;
@@ -184,6 +186,15 @@ const renderElementSvg = (
     )}" font-size="${el.fontSize}" fill="${stroke}" text-anchor="${anchor}">${tspans}</text></g>`;
   }
 
+  if (el.type === "image" && el.fileId && files?.[el.fileId]?.dataURL) {
+    const href = escapeXml(files[el.fileId].dataURL);
+    return `<g opacity="${opacity.toFixed(3)}"${transform}><image href="${href}" x="${x.toFixed(
+      1,
+    )}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(
+      1,
+    )}" preserveAspectRatio="none"/></g>`;
+  }
+
   return "";
 };
 
@@ -194,6 +205,7 @@ const renderElementSvg = (
 export const renderSlideToHeadlessSvg = (
   slide: ResolvedSlide,
   settings: DeckSettings,
+  files?: Record<string, BinaryFileData>,
 ): string => {
   const theme = getDeckTheme(settings.themeId);
   const frame = slide.frame;
@@ -205,7 +217,7 @@ export const renderSlideToHeadlessSvg = (
   const pat = renderSlidePattern(slide.data.pattern ?? theme.pattern, idPrefix, isDark);
 
   const body = slide.elements
-    .map((el) => renderElementSvg(el, frame.x, frame.y, markerId, hachureId))
+    .map((el) => renderElementSvg(el, frame.x, frame.y, markerId, hachureId, files))
     .filter(Boolean)
     .join("\n  ");
 

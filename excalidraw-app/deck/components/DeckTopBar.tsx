@@ -81,7 +81,7 @@ export const DeckTopBar: React.FC<{
         type="button"
         className="excalideck-icon-btn"
         onClick={() => setImportOpen(true)}
-        title="Import drawing from excalidraw.com link or file (⇧⌘I)"
+        title="Import PowerPoint (.pptx) or excalidraw.com drawing (⇧⌘I)"
       >
         <svg
           viewBox="0 0 24 24"

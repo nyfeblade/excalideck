@@ -76,6 +76,8 @@ export const deckExportModalOpenAtom = atom<boolean>(false);
 
 export const importModalOpenAtom = atom<boolean>(false);
 
+export const importModalInitialTabAtom = atom<"pptx" | "link" | "file" | "json">("pptx");
+
 export const autoAnimateModalOpenAtom = atom<boolean>(false);
 
 export const prKeynoteModalOpenAtom = atom<boolean>(false);

@@ -56,7 +56,7 @@ export const AppMainMenu: React.FC<{
               icon={ExcalLogo}
               onSelect={props.onOpenExcalidrawImporter}
             >
-              Import from excalidraw.com…
+              Import PowerPoint (.pptx) or excalidraw.com…
             </MainMenu.Item>
           )}
           {props.onOpenPresenterConsole && (

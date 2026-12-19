@@ -19678,7 +19678,7 @@ var renderSlidePattern = (pattern, idPrefix, isDark2) => {
     rect: `<rect width="100%" height="100%" fill="url(#${idPrefix}-pat)"/>`
   };
 };
-var renderElementSvg = (el, fx, fy, markerId, hachureId) => {
+var renderElementSvg = (el, fx, fy, markerId, hachureId, files) => {
   const x = el.x - fx;
   const y = el.y - fy;
   const w = el.width;
@@ -19738,9 +19738,17 @@ var renderElementSvg = (el, fx, fy, markerId, hachureId) => {
       fontFamilyCss(el.fontFamily)
     )}" font-size="${el.fontSize}" fill="${stroke}" text-anchor="${anchor}">${tspans}</text></g>`;
   }
+  if (el.type === "image" && el.fileId && files?.[el.fileId]?.dataURL) {
+    const href = escapeXml(files[el.fileId].dataURL);
+    return `<g opacity="${opacity.toFixed(3)}"${transform}><image href="${href}" x="${x.toFixed(
+      1
+    )}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(
+      1
+    )}" preserveAspectRatio="none"/></g>`;
+  }
   return "";
 };
-var renderSlideToHeadlessSvg = (slide, settings) => {
+var renderSlideToHeadlessSvg = (slide, settings, files) => {
   const theme = getDeckTheme(settings.themeId);
   const frame = slide.frame;
   const bg = slide.data.backgroundColor || theme.slideBg;
@@ -19749,7 +19757,7 @@ var renderSlideToHeadlessSvg = (slide, settings) => {
   const hachureId = `${idPrefix}-hachure`;
   const isDark2 = theme.editorTheme === "dark";
   const pat = renderSlidePattern(slide.data.pattern ?? theme.pattern, idPrefix, isDark2);
-  const body = slide.elements.map((el) => renderElementSvg(el, frame.x, frame.y, markerId, hachureId)).filter(Boolean).join("\n  ");
+  const body = slide.elements.map((el) => renderElementSvg(el, frame.x, frame.y, markerId, hachureId, files)).filter(Boolean).join("\n  ");
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${Math.round(
     frame.width
   )} ${Math.round(
@@ -21687,6 +21695,1304 @@ var SAMPLE_12_FILE_PR = {
   ]
 };
 
+// excalidraw-app/deck/pptxImporter.ts
+init_define_import_meta_env();
+var inflateRawBytes = async (compressed) => {
+  if (typeof DecompressionStream === "undefined") {
+    throw new Error(
+      "This runtime does not support native DecompressionStream('deflate-raw') required to unpack .pptx files."
+    );
+  }
+  const ds = new DecompressionStream("deflate-raw");
+  const writer = ds.writable.getWriter();
+  const chunk = new Uint8Array(compressed.byteLength);
+  chunk.set(compressed);
+  const writePromise = writer.write(chunk).then(() => writer.close());
+  const reader = ds.readable.getReader();
+  const parts = [];
+  let total = 0;
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) {
+      break;
+    }
+    if (value) {
+      parts.push(value);
+      total += value.byteLength;
+    }
+  }
+  await writePromise;
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const p of parts) {
+    out.set(p, offset);
+    offset += p.byteLength;
+  }
+  return out;
+};
+var extractZipArchive = async (bytes) => {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const decoder = new TextDecoder("utf-8");
+  const minOffset = Math.max(0, bytes.byteLength - 65557);
+  let eocdOffset = -1;
+  for (let i = bytes.byteLength - 22; i >= minOffset; i--) {
+    if (view.getUint32(i, true) === 101010256) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  if (eocdOffset === -1) {
+    throw new Error("Invalid .pptx archive: missing ZIP End of Central Directory.");
+  }
+  const totalEntries = view.getUint16(eocdOffset + 10, true);
+  const centralDirSize = view.getUint32(eocdOffset + 12, true);
+  const centralDirOffset = view.getUint32(eocdOffset + 16, true);
+  const files = /* @__PURE__ */ new Map();
+  let cursor = centralDirOffset;
+  const cdEnd = Math.min(bytes.byteLength, centralDirOffset + centralDirSize);
+  for (let idx = 0; idx < totalEntries && cursor + 46 <= cdEnd; idx++) {
+    const sig = view.getUint32(cursor, true);
+    if (sig !== 33639248) {
+      break;
+    }
+    const method = view.getUint16(cursor + 10, true);
+    const compressedSize = view.getUint32(cursor + 20, true);
+    const nameLen = view.getUint16(cursor + 28, true);
+    const extraLen = view.getUint16(cursor + 30, true);
+    const commentLen = view.getUint16(cursor + 32, true);
+    const localHeaderOffset = view.getUint32(cursor + 42, true);
+    const rawName = decoder.decode(
+      bytes.subarray(cursor + 46, cursor + 46 + nameLen)
+    );
+    const normName = rawName.replace(/\\/g, "/").replace(/^\/+/, "");
+    cursor += 46 + nameLen + extraLen + commentLen;
+    if (!normName || normName.endsWith("/")) {
+      continue;
+    }
+    if (localHeaderOffset + 30 > bytes.byteLength || view.getUint32(localHeaderOffset, true) !== 67324752) {
+      continue;
+    }
+    const localNameLen = view.getUint16(localHeaderOffset + 26, true);
+    const localExtraLen = view.getUint16(localHeaderOffset + 28, true);
+    const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
+    const dataEnd = dataStart + compressedSize;
+    if (dataEnd > bytes.byteLength) {
+      continue;
+    }
+    const slice = bytes.subarray(dataStart, dataEnd);
+    if (method === 0) {
+      files.set(normName, slice);
+    } else if (method === 8) {
+      files.set(normName, await inflateRawBytes(slice));
+    }
+  }
+  return files;
+};
+var decodeXmlEntities = (s) => s.replace(
+  /&(#x[0-9a-fA-F]+|#\d+|amp|lt|gt|quot|apos);/g,
+  (_, entity) => {
+    if (entity === "amp") {
+      return "&";
+    }
+    if (entity === "lt") {
+      return "<";
+    }
+    if (entity === "gt") {
+      return ">";
+    }
+    if (entity === "quot") {
+      return '"';
+    }
+    if (entity === "apos") {
+      return "'";
+    }
+    if (entity.startsWith("#x") || entity.startsWith("#X")) {
+      const cp = parseInt(entity.slice(2), 16);
+      return Number.isFinite(cp) ? String.fromCodePoint(cp) : "";
+    }
+    if (entity.startsWith("#")) {
+      const cp = parseInt(entity.slice(1), 10);
+      return Number.isFinite(cp) ? String.fromCodePoint(cp) : "";
+    }
+    return "";
+  }
+);
+var localTagName = (tag) => {
+  const colon = tag.indexOf(":");
+  return colon === -1 ? tag : tag.slice(colon + 1);
+};
+var parseXml = (input) => {
+  const root = {
+    tag: "#root",
+    localName: "#root",
+    attrs: {},
+    children: [],
+    text: ""
+  };
+  const stack = [root];
+  const len = input.length;
+  let i = 0;
+  while (i < len) {
+    const lt = input.indexOf("<", i);
+    if (lt === -1) {
+      const tail = input.slice(i);
+      if (tail) {
+        stack[stack.length - 1].text += decodeXmlEntities(tail);
+      }
+      break;
+    }
+    if (lt > i) {
+      const chunk = input.slice(i, lt);
+      stack[stack.length - 1].text += decodeXmlEntities(chunk);
+    }
+    if (input.startsWith("<!--", lt)) {
+      const end = input.indexOf("-->", lt + 4);
+      i = end === -1 ? len : end + 3;
+      continue;
+    }
+    if (input.startsWith("<![CDATA[", lt)) {
+      const end = input.indexOf("]]>", lt + 9);
+      const body = end === -1 ? input.slice(lt + 9) : input.slice(lt + 9, end);
+      stack[stack.length - 1].text += body;
+      i = end === -1 ? len : end + 3;
+      continue;
+    }
+    if (input[lt + 1] === "?" || input[lt + 1] === "!") {
+      const end = input.indexOf(">", lt + 2);
+      i = end === -1 ? len : end + 1;
+      continue;
+    }
+    if (input[lt + 1] === "/") {
+      const end = input.indexOf(">", lt + 2);
+      if (stack.length > 1) {
+        stack.pop();
+      }
+      i = end === -1 ? len : end + 1;
+      continue;
+    }
+    let cursor = lt + 1;
+    while (cursor < len && !/[\s/>]/.test(input[cursor])) {
+      cursor++;
+    }
+    const tag = input.slice(lt + 1, cursor);
+    const attrs = {};
+    let selfClosing = false;
+    while (cursor < len) {
+      while (cursor < len && /\s/.test(input[cursor])) {
+        cursor++;
+      }
+      if (cursor >= len) {
+        break;
+      }
+      if (input[cursor] === ">") {
+        cursor++;
+        break;
+      }
+      if (input[cursor] === "/" && input[cursor + 1] === ">") {
+        selfClosing = true;
+        cursor += 2;
+        break;
+      }
+      const nameStart = cursor;
+      while (cursor < len && !/[\s=/>]/.test(input[cursor])) {
+        cursor++;
+      }
+      const attrName = input.slice(nameStart, cursor);
+      while (cursor < len && /\s/.test(input[cursor])) {
+        cursor++;
+      }
+      let attrVal = "";
+      if (input[cursor] === "=") {
+        cursor++;
+        while (cursor < len && /\s/.test(input[cursor])) {
+          cursor++;
+        }
+        const quote = input[cursor];
+        if (quote === '"' || quote === "'") {
+          cursor++;
+          const valStart = cursor;
+          const closeQ = input.indexOf(quote, valStart);
+          if (closeQ === -1) {
+            attrVal = input.slice(valStart);
+            cursor = len;
+          } else {
+            attrVal = decodeXmlEntities(input.slice(valStart, closeQ));
+            cursor = closeQ + 1;
+          }
+        } else {
+          const valStart = cursor;
+          while (cursor < len && !/[\s/>]/.test(input[cursor])) {
+            cursor++;
+          }
+          attrVal = decodeXmlEntities(input.slice(valStart, cursor));
+        }
+      }
+      if (attrName) {
+        attrs[attrName] = attrVal;
+        const localAttr = localTagName(attrName);
+        if (!(localAttr in attrs)) {
+          attrs[localAttr] = attrVal;
+        }
+      }
+    }
+    const node = {
+      tag,
+      localName: localTagName(tag),
+      attrs,
+      children: [],
+      text: ""
+    };
+    stack[stack.length - 1].children.push(node);
+    if (!selfClosing) {
+      stack.push(node);
+    }
+    i = cursor;
+  }
+  return root;
+};
+var findChild = (node, localName) => node?.children.find((c) => c.localName === localName);
+var findChildren = (node, localName) => node ? node.children.filter((c) => c.localName === localName) : [];
+var findDescendant = (node, localName) => {
+  if (!node) {
+    return void 0;
+  }
+  for (const child of node.children) {
+    if (child.localName === localName) {
+      return child;
+    }
+    const nested = findDescendant(child, localName);
+    if (nested) {
+      return nested;
+    }
+  }
+  return void 0;
+};
+var findDescendants = (node, localName, out = []) => {
+  if (!node) {
+    return out;
+  }
+  for (const child of node.children) {
+    if (child.localName === localName) {
+      out.push(child);
+    }
+    findDescendants(child, localName, out);
+  }
+  return out;
+};
+var DEFAULT_THEME_COLORS = {
+  dk1: "#1b1b1f",
+  lt1: "#ffffff",
+  dk2: "#3d3d4e",
+  lt2: "#f5f5fa",
+  accent1: "#6965db",
+  accent2: "#1971c2",
+  accent3: "#e8590c",
+  accent4: "#2b8a3e",
+  accent5: "#7048e8",
+  accent6: "#0c8599",
+  hlink: "#1971c2",
+  folHlink: "#5f3dc4",
+  bg1: "#ffffff",
+  tx1: "#1b1b1f",
+  bg2: "#f5f5fa",
+  tx2: "#3d3d4e"
+};
+var clamp255 = (n) => Math.max(0, Math.min(255, Math.round(n)));
+var applyColorModifiers = (hex, colorNode) => {
+  const clean = hex.replace(/^#/, "");
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) {
+    return hex;
+  }
+  let r = parseInt(clean.slice(0, 2), 16);
+  let g = parseInt(clean.slice(2, 4), 16);
+  let b2 = parseInt(clean.slice(4, 6), 16);
+  const tint = findChild(colorNode, "tint");
+  if (tint?.attrs.val) {
+    const f = parseInt(tint.attrs.val, 10) / 1e5;
+    if (Number.isFinite(f)) {
+      r = r * f + 255 * (1 - f);
+      g = g * f + 255 * (1 - f);
+      b2 = b2 * f + 255 * (1 - f);
+    }
+  }
+  const shade = findChild(colorNode, "shade");
+  if (shade?.attrs.val) {
+    const f = parseInt(shade.attrs.val, 10) / 1e5;
+    if (Number.isFinite(f)) {
+      r *= f;
+      g *= f;
+      b2 *= f;
+    }
+  }
+  const lumMod = findChild(colorNode, "lumMod");
+  const lumOff = findChild(colorNode, "lumOff");
+  if (lumMod?.attrs.val || lumOff?.attrs.val) {
+    const mod = lumMod?.attrs.val ? parseInt(lumMod.attrs.val, 10) / 1e5 : 1;
+    const off = lumOff?.attrs.val ? parseInt(lumOff.attrs.val, 10) / 1e5 : 0;
+    r = r * mod + 255 * off;
+    g = g * mod + 255 * off;
+    b2 = b2 * mod + 255 * off;
+  }
+  return `#${clamp255(r).toString(16).padStart(2, "0")}${clamp255(g).toString(16).padStart(2, "0")}${clamp255(b2).toString(16).padStart(2, "0")}`;
+};
+var extractColorFromFillNode = (fillParent, themeColors) => {
+  if (!fillParent) {
+    return { color: null };
+  }
+  if (findChild(fillParent, "noFill")) {
+    return { color: null, isNoFill: true };
+  }
+  const solidFill = fillParent.localName === "solidFill" ? fillParent : findChild(fillParent, "solidFill");
+  const gradFill = !solidFill ? findChild(fillParent, "gradFill") : void 0;
+  const colorHolder = solidFill ?? (gradFill ? findDescendant(gradFill, "gs") : void 0);
+  if (!colorHolder) {
+    return { color: null };
+  }
+  const srgb = findChild(colorHolder, "srgbClr");
+  if (srgb?.attrs.val && /^[0-9a-fA-F]{6}$/.test(srgb.attrs.val)) {
+    const alphaNode = findChild(srgb, "alpha");
+    const opacity = alphaNode?.attrs.val ? Math.max(5, Math.min(100, Math.round(parseInt(alphaNode.attrs.val, 10) / 1e3))) : void 0;
+    return {
+      color: applyColorModifiers(`#${srgb.attrs.val.toLowerCase()}`, srgb),
+      opacity
+    };
+  }
+  const scheme = findChild(colorHolder, "schemeClr");
+  if (scheme?.attrs.val) {
+    const base = themeColors[scheme.attrs.val] ?? DEFAULT_THEME_COLORS[scheme.attrs.val] ?? "#1b1b1f";
+    const alphaNode = findChild(scheme, "alpha");
+    const opacity = alphaNode?.attrs.val ? Math.max(5, Math.min(100, Math.round(parseInt(alphaNode.attrs.val, 10) / 1e3))) : void 0;
+    return {
+      color: applyColorModifiers(base, scheme),
+      opacity
+    };
+  }
+  const sys = findChild(colorHolder, "sysClr");
+  if (sys?.attrs.lastClr && /^[0-9a-fA-F]{6}$/.test(sys.attrs.lastClr)) {
+    return { color: `#${sys.attrs.lastClr.toLowerCase()}` };
+  }
+  return { color: null };
+};
+var resolveRelativeZipPath = (baseFile, target) => {
+  const cleanTarget = target.replace(/\\/g, "/");
+  if (cleanTarget.startsWith("/")) {
+    return cleanTarget.slice(1);
+  }
+  const baseParts = baseFile.split("/");
+  baseParts.pop();
+  for (const seg of cleanTarget.split("/")) {
+    if (!seg || seg === ".") {
+      continue;
+    }
+    if (seg === "..") {
+      baseParts.pop();
+    } else {
+      baseParts.push(seg);
+    }
+  }
+  return baseParts.join("/");
+};
+var getRelsPathFor = (partPath) => {
+  const slash = partPath.lastIndexOf("/");
+  if (slash === -1) {
+    return `_rels/${partPath}.rels`;
+  }
+  return `${partPath.slice(0, slash)}/_rels/${partPath.slice(slash + 1)}.rels`;
+};
+var uint8ArrayToBase64 = (bytes) => {
+  let binary = "";
+  const chunkSize = 32768;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
+    binary += String.fromCharCode.apply(null, Array.from(slice));
+  }
+  if (typeof btoa === "function") {
+    return btoa(binary);
+  }
+  return Buffer.from(bytes).toString("base64");
+};
+var inferImageMimeType = (filePath) => {
+  const ext = filePath.split(".").pop()?.toLowerCase() ?? "";
+  switch (ext) {
+    case "png":
+      return "image/png";
+    case "jpg":
+    case "jpeg":
+      return "image/jpeg";
+    case "gif":
+      return "image/gif";
+    case "webp":
+      return "image/webp";
+    case "svg":
+      return "image/svg+xml";
+    case "bmp":
+      return "image/bmp";
+    default:
+      return null;
+  }
+};
+var mapPptxFontFamily = (typeface) => {
+  if (!typeface) {
+    return FONT_FAMILY.Nunito;
+  }
+  const lower = typeface.toLowerCase();
+  if (/(mono|consolas|courier|menlo|fira code|jetbrains|cascadia|source code)/i.test(lower)) {
+    return FONT_FAMILY.Cascadia;
+  }
+  if (/(comic|chalk|marker|virgil|excalifont|hand|caveat|kalam)/i.test(lower)) {
+    return FONT_FAMILY.Excalifont;
+  }
+  return FONT_FAMILY.Nunito;
+};
+var parseXfrm = (xfrm, scaleX, scaleY) => {
+  if (!xfrm) {
+    return null;
+  }
+  const off = findChild(xfrm, "off");
+  const ext = findChild(xfrm, "ext");
+  if (!off || !ext) {
+    return null;
+  }
+  const rawX = parseFloat(off.attrs.x ?? "NaN");
+  const rawY = parseFloat(off.attrs.y ?? "NaN");
+  const rawW = parseFloat(ext.attrs.cx ?? "NaN");
+  const rawH = parseFloat(ext.attrs.cy ?? "NaN");
+  if (!Number.isFinite(rawX) || !Number.isFinite(rawY) || !Number.isFinite(rawW) || !Number.isFinite(rawH)) {
+    return null;
+  }
+  const rotRaw = parseFloat(xfrm.attrs.rot ?? "0");
+  const angle2 = Number.isFinite(rotRaw) ? rotRaw / 6e4 * Math.PI / 180 : 0;
+  return {
+    x: rawX * scaleX,
+    y: rawY * scaleY,
+    w: rawW * scaleX,
+    h: rawH * scaleY,
+    angle: angle2,
+    flipH: xfrm.attrs.flipH === "1" || xfrm.attrs.flipH === "true",
+    flipV: xfrm.attrs.flipV === "1" || xfrm.attrs.flipV === "true"
+  };
+};
+var extractTextBlock = (txBody, themeColors, ptToPx, defaultFontSizePt, defaultTextColor) => {
+  if (!txBody) {
+    return null;
+  }
+  const bodyPr = findChild(txBody, "bodyPr");
+  const anchor = bodyPr?.attrs.anchor;
+  const verticalAlign = anchor === "ctr" ? "middle" : anchor === "b" ? "bottom" : "top";
+  const paragraphs = findChildren(txBody, "p");
+  if (!paragraphs.length) {
+    return null;
+  }
+  const lines = [];
+  let detectedSizePt = null;
+  let detectedColor = null;
+  let detectedFontFamily = null;
+  let detectedAlign = "left";
+  let alignLocked = false;
+  let anyBold = false;
+  let autoNumCounter = 0;
+  for (const p of paragraphs) {
+    const pPr = findChild(p, "pPr");
+    if (!alignLocked && pPr?.attrs.algn) {
+      if (pPr.attrs.algn === "ctr") {
+        detectedAlign = "center";
+      } else if (pPr.attrs.algn === "r") {
+        detectedAlign = "right";
+      } else {
+        detectedAlign = "left";
+      }
+      alignLocked = true;
+    }
+    let bulletPrefix = "";
+    const hasNoBullet = Boolean(findChild(pPr, "buNone"));
+    const buChar = findChild(pPr, "buChar");
+    const buAutoNum = findChild(pPr, "buAutoNum");
+    const lvl = parseInt(pPr?.attrs.lvl ?? "0", 10) || 0;
+    const indent = lvl > 0 ? "  ".repeat(Math.min(lvl, 3)) : "";
+    if (!hasNoBullet && buChar?.attrs.char) {
+      bulletPrefix = `${indent}${buChar.attrs.char} `;
+    } else if (!hasNoBullet && buAutoNum) {
+      autoNumCounter++;
+      bulletPrefix = `${indent}${autoNumCounter}. `;
+    } else {
+      autoNumCounter = 0;
+    }
+    let lineText = "";
+    let onlySlideNum = true;
+    for (const child of p.children) {
+      if (child.localName === "r") {
+        onlySlideNum = false;
+        const rPr = findChild(child, "rPr");
+        if (rPr?.attrs.sz && detectedSizePt === null) {
+          const sz = parseInt(rPr.attrs.sz, 10) / 100;
+          if (Number.isFinite(sz) && sz > 0) {
+            detectedSizePt = sz;
+          }
+        }
+        if (rPr?.attrs.b === "1" || rPr?.attrs.b === "true") {
+          anyBold = true;
+        }
+        if (!detectedColor && rPr) {
+          const col = extractColorFromFillNode(rPr, themeColors);
+          if (col.color) {
+            detectedColor = col.color;
+          }
+        }
+        if (detectedFontFamily === null && rPr) {
+          const latin = findChild(rPr, "latin");
+          if (latin?.attrs.typeface) {
+            detectedFontFamily = mapPptxFontFamily(latin.attrs.typeface);
+          }
+        }
+        const tNode = findChild(child, "t");
+        if (tNode) {
+          lineText += tNode.text;
+        }
+      } else if (child.localName === "br") {
+        lineText += "\n";
+      } else if (child.localName === "fld") {
+        if (child.attrs.type !== "slidenum") {
+          onlySlideNum = false;
+          const tNode = findChild(child, "t");
+          if (tNode) {
+            lineText += tNode.text;
+          }
+        }
+      }
+    }
+    if (onlySlideNum && !lineText.trim()) {
+      continue;
+    }
+    const cleanedLine = lineText.replace(/\u000b/g, "\n");
+    if (cleanedLine.trim()) {
+      lines.push(`${bulletPrefix}${cleanedLine}`);
+    } else if (lines.length > 0) {
+      lines.push("");
+    }
+  }
+  while (lines.length > 0 && !lines[lines.length - 1].trim()) {
+    lines.pop();
+  }
+  const fullText = lines.join("\n").trim();
+  if (!fullText) {
+    return null;
+  }
+  const finalSizePt = detectedSizePt ?? defaultFontSizePt;
+  const fontSizePx = Math.max(12, Math.min(88, Math.round(finalSizePt * ptToPx)));
+  return {
+    text: fullText,
+    fontSizePx,
+    fontFamily: detectedFontFamily ?? FONT_FAMILY.Nunito,
+    color: detectedColor ?? defaultTextColor,
+    textAlign: detectedAlign,
+    verticalAlign,
+    isBold: anyBold
+  };
+};
+var extractNotesText = (notesXml) => {
+  const spNodes = findDescendants(notesXml, "sp");
+  const blocks = [];
+  for (const sp of spNodes) {
+    const ph = findDescendant(sp, "ph");
+    if (ph && ph.attrs.type && ph.attrs.type !== "body") {
+      continue;
+    }
+    const txBody = findChild(sp, "txBody");
+    if (!txBody) {
+      continue;
+    }
+    const paras = findChildren(txBody, "p");
+    for (const p of paras) {
+      let line3 = "";
+      for (const child of p.children) {
+        if (child.localName === "r") {
+          const t = findChild(child, "t");
+          if (t) {
+            line3 += t.text;
+          }
+        } else if (child.localName === "br") {
+          line3 += "\n";
+        } else if (child.localName === "fld" && child.attrs.type !== "slidenum") {
+          const t = findChild(child, "t");
+          if (t) {
+            line3 += t.text;
+          }
+        }
+      }
+      if (line3.trim()) {
+        blocks.push(line3.trimEnd());
+      }
+    }
+  }
+  return blocks.join("\n").trim();
+};
+var isDarkHex = (hex) => {
+  const clean = hex.replace(/^#/, "");
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) {
+    return false;
+  }
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b2 = parseInt(clean.slice(4, 6), 16);
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b2 < 115;
+};
+var parsePptxBuffer = async (bytes, fallbackTitle = "Imported PowerPoint") => {
+  const zip = await extractZipArchive(bytes);
+  const textDecoder = new TextDecoder("utf-8");
+  const readXmlPart = (partPath) => {
+    const raw = zip.get(partPath);
+    if (!raw) {
+      return null;
+    }
+    return parseXml(textDecoder.decode(raw));
+  };
+  const readRelsMap = (partPath) => {
+    const map = /* @__PURE__ */ new Map();
+    const relsXml = readXmlPart(getRelsPathFor(partPath));
+    if (!relsXml) {
+      return map;
+    }
+    for (const rel of findDescendants(relsXml, "Relationship")) {
+      const id = rel.attrs.Id;
+      const target = rel.attrs.Target;
+      const type = rel.attrs.Type ?? "";
+      if (id && target) {
+        map.set(id, {
+          target: resolveRelativeZipPath(partPath, target),
+          type
+        });
+      }
+    }
+    return map;
+  };
+  let title = fallbackTitle;
+  let author = "";
+  const coreXml = readXmlPart("docProps/core.xml");
+  if (coreXml) {
+    const tNode = findDescendant(coreXml, "title");
+    if (tNode?.text.trim()) {
+      title = tNode.text.trim();
+    }
+    const cNode = findDescendant(coreXml, "creator");
+    if (cNode?.text.trim()) {
+      author = cNode.text.trim();
+    }
+  }
+  const presPath = "ppt/presentation.xml";
+  const presXml = readXmlPart(presPath);
+  if (!presXml) {
+    throw new Error("Invalid .pptx file: missing ppt/presentation.xml.");
+  }
+  const presRels = readRelsMap(presPath);
+  const sldSz = findDescendant(presXml, "sldSz");
+  const slideCx = parseFloat(sldSz?.attrs.cx ?? "12192000") || 12192e3;
+  const slideCy = parseFloat(sldSz?.attrs.cy ?? "6858000") || 6858e3;
+  const aspectRatio = slideCx / Math.max(1, slideCy) < 1.52 ? "4:3" : "16:9";
+  const dims = SLIDE_DIMENSIONS[aspectRatio];
+  const scaleX = dims.width / slideCx;
+  const scaleY = dims.height / slideCy;
+  const ptToPx = 12700 * ((scaleX + scaleY) / 2);
+  const themeColors = { ...DEFAULT_THEME_COLORS };
+  let themePath = "ppt/theme/theme1.xml";
+  for (const rel of presRels.values()) {
+    if (rel.type.endsWith("/theme")) {
+      themePath = rel.target;
+      break;
+    }
+  }
+  const themeXml = readXmlPart(themePath);
+  if (themeXml) {
+    const clrScheme = findDescendant(themeXml, "clrScheme");
+    if (clrScheme) {
+      for (const child of clrScheme.children) {
+        const srgb = findChild(child, "srgbClr");
+        const sys = findChild(child, "sysClr");
+        const val = srgb?.attrs.val || sys?.attrs.lastClr;
+        if (val && /^[0-9a-fA-F]{6}$/.test(val)) {
+          themeColors[child.localName] = `#${val.toLowerCase()}`;
+        }
+      }
+      themeColors.bg1 = themeColors.lt1;
+      themeColors.tx1 = themeColors.dk1;
+      themeColors.bg2 = themeColors.lt2;
+      themeColors.tx2 = themeColors.dk2;
+    }
+  }
+  const slidePaths = [];
+  const sldIds = findDescendants(presXml, "sldId");
+  for (const sldId of sldIds) {
+    const rId = sldId.attrs["r:id"] || sldId.attrs.id;
+    const rel = rId ? presRels.get(rId) : void 0;
+    if (rel?.target && zip.has(rel.target)) {
+      slidePaths.push(rel.target);
+    }
+  }
+  if (slidePaths.length === 0) {
+    const fallback = [...zip.keys()].filter((k) => /^ppt\/slides\/slide\d+\.xml$/i.test(k)).sort((a2, b2) => {
+      const na = parseInt(a2.match(/slide(\d+)/i)?.[1] ?? "0", 10);
+      const nb = parseInt(b2.match(/slide(\d+)/i)?.[1] ?? "0", 10);
+      return na - nb;
+    });
+    slidePaths.push(...fallback);
+  }
+  if (slidePaths.length === 0) {
+    throw new Error("No slides found inside this .pptx presentation.");
+  }
+  const layoutCache = /* @__PURE__ */ new Map();
+  const getLayoutInfo = (layoutPath) => {
+    if (!layoutPath) {
+      return { bgColor: null, placeholders: /* @__PURE__ */ new Map() };
+    }
+    const cached = layoutCache.get(layoutPath);
+    if (cached) {
+      return cached;
+    }
+    const placeholders = /* @__PURE__ */ new Map();
+    let bgColor = null;
+    const xml = readXmlPart(layoutPath);
+    if (xml) {
+      const bgPr = findDescendant(xml, "bgPr");
+      bgColor = extractColorFromFillNode(bgPr, themeColors).color;
+      for (const sp of findDescendants(xml, "sp")) {
+        const ph = findDescendant(sp, "ph");
+        const xfrm = findDescendant(sp, "xfrm");
+        const box = parseXfrm(xfrm, scaleX, scaleY);
+        if (ph && box) {
+          const phKey = `${ph.attrs.type ?? "body"}:${ph.attrs.idx ?? ""}`;
+          placeholders.set(phKey, box);
+          if (ph.attrs.type && !placeholders.has(ph.attrs.type)) {
+            placeholders.set(ph.attrs.type, box);
+          }
+        }
+      }
+      if (!bgColor) {
+        const layoutRels = readRelsMap(layoutPath);
+        for (const rel of layoutRels.values()) {
+          if (rel.type.endsWith("/slideMaster")) {
+            const masterXml = readXmlPart(rel.target);
+            const masterBg = extractColorFromFillNode(
+              findDescendant(masterXml ?? void 0, "bgPr"),
+              themeColors
+            ).color;
+            if (masterBg) {
+              bgColor = masterBg;
+            }
+            break;
+          }
+        }
+      }
+    }
+    const info = { bgColor, placeholders };
+    layoutCache.set(layoutPath, info);
+    return info;
+  };
+  const mediaFileIdMap = /* @__PURE__ */ new Map();
+  const binaryFiles = {};
+  const getOrRegisterMedia = (mediaPath) => {
+    const existing = mediaFileIdMap.get(mediaPath);
+    if (existing) {
+      return existing;
+    }
+    const raw = zip.get(mediaPath);
+    if (!raw) {
+      return null;
+    }
+    const mimeType = inferImageMimeType(mediaPath);
+    if (!mimeType) {
+      return null;
+    }
+    const fileId = `pptx-${randomId()}`;
+    const b64 = uint8ArrayToBase64(raw);
+    const now = Date.now();
+    binaryFiles[fileId] = {
+      id: fileId,
+      mimeType,
+      dataURL: `data:${mimeType};base64,${b64}`,
+      created: now,
+      lastRetrieved: now
+    };
+    mediaFileIdMap.set(mediaPath, fileId);
+    return fileId;
+  };
+  const parsedSlides = [];
+  for (let sIdx = 0; sIdx < slidePaths.length; sIdx++) {
+    const slidePath = slidePaths[sIdx];
+    const slideXml = readXmlPart(slidePath);
+    if (!slideXml) {
+      continue;
+    }
+    const slideRels = readRelsMap(slidePath);
+    let layoutPath;
+    let notesPath;
+    for (const rel of slideRels.values()) {
+      if (rel.type.endsWith("/slideLayout")) {
+        layoutPath = rel.target;
+      } else if (rel.type.endsWith("/notesSlide")) {
+        notesPath = rel.target;
+      }
+    }
+    const layoutInfo = getLayoutInfo(layoutPath);
+    let notes = "";
+    if (notesPath) {
+      const notesXml = readXmlPart(notesPath);
+      if (notesXml) {
+        notes = extractNotesText(notesXml);
+      }
+    }
+    const cSld = findDescendant(slideXml, "cSld");
+    const bgNode = findChild(cSld, "bg");
+    const bgPr = findChild(bgNode, "bgPr");
+    const bgRef = findChild(bgNode, "bgRef");
+    const slideBgColor = extractColorFromFillNode(bgPr, themeColors).color ?? extractColorFromFillNode(bgRef, themeColors).color ?? layoutInfo.bgColor ?? themeColors.bg1 ?? "#ffffff";
+    const defaultTextColor = isDarkHex(slideBgColor) ? "#f1f3f5" : themeColors.tx1 || "#1b1b1f";
+    const skeletons = [];
+    const images = [];
+    let slideTitle = cSld?.attrs.name?.trim() || "";
+    if (/^slide\s*\d*$/i.test(slideTitle)) {
+      slideTitle = "";
+    }
+    let fallbackHeading = "";
+    let fallbackHeadingSize = 0;
+    const mapGroupBox = (childBox, parentTransform) => {
+      if (!parentTransform) {
+        return childBox;
+      }
+      return {
+        ...childBox,
+        x: parentTransform.tx + (childBox.x - parentTransform.chOffX) * parentTransform.sx,
+        y: parentTransform.ty + (childBox.y - parentTransform.chOffY) * parentTransform.sy,
+        w: childBox.w * parentTransform.sx,
+        h: childBox.h * parentTransform.sy
+      };
+    };
+    const walkShapeTree = (container, groupTransform) => {
+      if (!container) {
+        return;
+      }
+      for (const node of container.children) {
+        if (node.localName === "grpSp") {
+          const grpSpPr = findChild(node, "grpSpPr");
+          const xfrm = findChild(grpSpPr, "xfrm");
+          const grpBox = parseXfrm(xfrm, scaleX, scaleY);
+          const chOff = findChild(xfrm, "chOff");
+          const chExt = findChild(xfrm, "chExt");
+          if (grpBox && chOff && chExt) {
+            const mappedGrp = mapGroupBox(grpBox, groupTransform);
+            const chW = (parseFloat(chExt.attrs.cx ?? "1") || 1) * scaleX;
+            const chH = (parseFloat(chExt.attrs.cy ?? "1") || 1) * scaleY;
+            const chOffX = (parseFloat(chOff.attrs.x ?? "0") || 0) * scaleX;
+            const chOffY = (parseFloat(chOff.attrs.y ?? "0") || 0) * scaleY;
+            walkShapeTree(node, {
+              tx: mappedGrp.x,
+              ty: mappedGrp.y,
+              sx: chW > 0 ? mappedGrp.w / chW : 1,
+              sy: chH > 0 ? mappedGrp.h / chH : 1,
+              chOffX,
+              chOffY
+            });
+          } else {
+            walkShapeTree(node, groupTransform);
+          }
+          continue;
+        }
+        if (node.localName === "pic") {
+          const spPr = findChild(node, "spPr");
+          const rawBox = parseXfrm(findChild(spPr, "xfrm"), scaleX, scaleY);
+          const blip = findDescendant(node, "blip");
+          const rId = blip?.attrs["r:embed"] || blip?.attrs.embed;
+          const rel = rId ? slideRels.get(rId) : void 0;
+          if (rawBox && rel?.target) {
+            const fileId = getOrRegisterMedia(rel.target);
+            if (fileId) {
+              const box = mapGroupBox(rawBox, groupTransform);
+              images.push({
+                fileId,
+                x: box.x,
+                y: box.y,
+                width: Math.max(8, box.w),
+                height: Math.max(8, box.h),
+                angle: box.angle
+              });
+            }
+          }
+          continue;
+        }
+        if (node.localName === "cxnSp") {
+          const spPr = findChild(node, "spPr");
+          const rawBox = parseXfrm(findChild(spPr, "xfrm"), scaleX, scaleY);
+          if (!rawBox) {
+            continue;
+          }
+          const box = mapGroupBox(rawBox, groupTransform);
+          const ln = findChild(spPr, "ln");
+          const strokeInfo = extractColorFromFillNode(ln, themeColors);
+          const strokeColor = strokeInfo.color ?? themeColors.accent1 ?? "#6965db";
+          const strokeWidth = ln?.attrs.w ? Math.max(1.5, Math.min(6, parseFloat(ln.attrs.w) / 12700 * 1.25)) : 2.2;
+          const dashVal = findChild(ln, "prstDash")?.attrs.val ?? "";
+          const strokeStyle = dashVal.includes("dot") ? "dotted" : dashVal.includes("dash") ? "dashed" : "solid";
+          const headEnd = findChild(ln, "headEnd")?.attrs.type;
+          const tailEnd = findChild(ln, "tailEnd")?.attrs.type;
+          const hasStartArrow = Boolean(headEnd && headEnd !== "none");
+          const hasEndArrow = Boolean(tailEnd && tailEnd !== "none");
+          const sx = box.flipH ? box.w : 0;
+          const sy = box.flipV ? box.h : 0;
+          const ex = box.flipH ? 0 : box.w;
+          const ey = box.flipV ? 0 : box.h;
+          skeletons.push({
+            type: hasStartArrow || hasEndArrow ? "arrow" : "line",
+            x: box.x + sx,
+            y: box.y + sy,
+            points: [
+              [0, 0],
+              [ex - sx, ey - sy]
+            ],
+            strokeColor,
+            strokeWidth,
+            strokeStyle,
+            startArrowhead: hasStartArrow ? "arrow" : null,
+            endArrowhead: hasEndArrow ? "arrow" : null
+          });
+          continue;
+        }
+        if (node.localName === "graphicFrame") {
+          const tbl = findDescendant(node, "tbl");
+          if (!tbl) {
+            continue;
+          }
+          const rawBox = parseXfrm(findChild(node, "xfrm"), scaleX, scaleY);
+          if (!rawBox) {
+            continue;
+          }
+          const box = mapGroupBox(rawBox, groupTransform);
+          const gridCols = findDescendants(findChild(tbl, "tblGrid"), "gridCol");
+          const rows = findChildren(tbl, "tr");
+          if (!gridCols.length || !rows.length) {
+            continue;
+          }
+          const rawColWidths = gridCols.map(
+            (c) => parseFloat(c.attrs.w ?? "1000000") || 1e6
+          );
+          const sumColW = rawColWidths.reduce((a2, b2) => a2 + b2, 0) || 1;
+          const colWidths = rawColWidths.map((cw) => cw / sumColW * box.w);
+          const rawRowHeights = rows.map(
+            (r) => parseFloat(r.attrs.h ?? "450000") || 45e4
+          );
+          const sumRowH = rawRowHeights.reduce((a2, b2) => a2 + b2, 0) || 1;
+          const rowHeights = rawRowHeights.map((rh) => rh / sumRowH * box.h);
+          let curY = box.y;
+          rows.forEach((tr, rIdx) => {
+            const cells = findChildren(tr, "tc");
+            const rh = Math.max(28, rowHeights[rIdx]);
+            let curX = box.x;
+            cells.forEach((tc, cIdx) => {
+              const cw = Math.max(36, colWidths[cIdx] ?? box.w / Math.max(1, cells.length));
+              const tcPr = findChild(tc, "tcPr");
+              const fill = extractColorFromFillNode(tcPr, themeColors);
+              const cellBg = fill.color ?? (rIdx === 0 ? themeColors.accent1 || "#e3e2fe" : rIdx % 2 === 1 ? "#ffffff" : "#f6f6fb");
+              const cellDefaultText = isDarkHex(cellBg) ? "#ffffff" : "#1b1b1f";
+              const txt = extractTextBlock(
+                findChild(tc, "txBody"),
+                themeColors,
+                ptToPx,
+                rIdx === 0 ? 15 : 14,
+                cellDefaultText
+              );
+              skeletons.push({
+                type: "rectangle",
+                x: curX,
+                y: curY,
+                width: cw,
+                height: rh,
+                strokeColor: themeColors.dk2 || "#b8b8c8",
+                backgroundColor: cellBg,
+                fillStyle: "solid",
+                strokeWidth: 1.5,
+                ...txt ? {
+                  label: {
+                    text: txt.text,
+                    fontSize: Math.min(20, txt.fontSizePx),
+                    fontFamily: txt.fontFamily,
+                    strokeColor: txt.color,
+                    textAlign: txt.textAlign
+                  }
+                } : {}
+              });
+              curX += cw;
+            });
+            curY += rh;
+          });
+          continue;
+        }
+        if (node.localName === "sp") {
+          const nvSpPr = findChild(node, "nvSpPr");
+          const ph = findDescendant(nvSpPr, "ph");
+          const phType = ph?.attrs.type ?? "";
+          const phKey = `${phType || "body"}:${ph?.attrs.idx ?? ""}`;
+          if (phType === "sldNum" || phType === "dt") {
+            continue;
+          }
+          const spPr = findChild(node, "spPr");
+          let rawBox = parseXfrm(findChild(spPr, "xfrm"), scaleX, scaleY);
+          if (!rawBox && ph) {
+            rawBox = layoutInfo.placeholders.get(phKey) ?? layoutInfo.placeholders.get(phType) ?? null;
+          }
+          if (!rawBox) {
+            if (phType === "title" || phType === "ctrTitle") {
+              rawBox = {
+                x: 72,
+                y: 52,
+                w: dims.width - 144,
+                h: 96,
+                angle: 0,
+                flipH: false,
+                flipV: false
+              };
+            } else if (phType === "subTitle") {
+              rawBox = {
+                x: 72,
+                y: 164,
+                w: dims.width - 144,
+                h: 80,
+                angle: 0,
+                flipH: false,
+                flipV: false
+              };
+            } else if (phType === "body" || ph) {
+              rawBox = {
+                x: 72,
+                y: 175,
+                w: dims.width - 144,
+                h: dims.height - 245,
+                angle: 0,
+                flipH: false,
+                flipV: false
+              };
+            } else {
+              continue;
+            }
+          }
+          const box = mapGroupBox(rawBox, groupTransform);
+          if (box.w < 2 && box.h < 2) {
+            continue;
+          }
+          const prstGeom = findChild(spPr, "prstGeom")?.attrs.prst ?? "";
+          const fillInfo = extractColorFromFillNode(spPr, themeColors);
+          const ln = findChild(spPr, "ln");
+          const lineInfo = extractColorFromFillNode(ln, themeColors);
+          const styleNode = findChild(node, "style");
+          const styleFillRef = !fillInfo.color && !fillInfo.isNoFill ? extractColorFromFillNode(findChild(styleNode, "fillRef"), themeColors) : { color: null };
+          const styleLnRef = !lineInfo.color && !lineInfo.isNoFill ? extractColorFromFillNode(findChild(styleNode, "lnRef"), themeColors) : { color: null };
+          const cNvSpPr = findChild(nvSpPr, "cNvSpPr");
+          const isExplicitTextBox = cNvSpPr?.attrs.txBox === "1" || cNvSpPr?.attrs.txBox === "true" || Boolean(ph);
+          const bgColor = fillInfo.color ?? (isExplicitTextBox ? null : styleFillRef.color);
+          const strokeColor = lineInfo.color ?? (isExplicitTextBox ? null : styleLnRef.color);
+          const hasVisibleBox = Boolean(bgColor || strokeColor);
+          const defaultPt = phType === "title" || phType === "ctrTitle" ? 36 : phType === "subTitle" ? 22 : 18;
+          const boxTextDefaultColor = bgColor ? isDarkHex(bgColor) ? "#ffffff" : "#1b1b1f" : defaultTextColor;
+          const txBlock = extractTextBlock(
+            findChild(node, "txBody"),
+            themeColors,
+            ptToPx,
+            defaultPt,
+            boxTextDefaultColor
+          );
+          if (txBlock?.text) {
+            const firstLine = txBlock.text.split("\n")[0].trim();
+            if ((phType === "title" || phType === "ctrTitle") && !slideTitle) {
+              slideTitle = firstLine;
+            } else if (box.y < dims.height * 0.42 && txBlock.fontSizePx > fallbackHeadingSize) {
+              fallbackHeading = firstLine;
+              fallbackHeadingSize = txBlock.fontSizePx;
+            }
+          }
+          if (!hasVisibleBox && !txBlock) {
+            continue;
+          }
+          if (prstGeom === "line" || prstGeom === "straightConnector1") {
+            skeletons.push({
+              type: "line",
+              x: box.x,
+              y: box.y,
+              points: [
+                [0, 0],
+                [box.w, box.h]
+              ],
+              strokeColor: strokeColor ?? themeColors.accent1 ?? "#6965db",
+              strokeWidth: ln?.attrs.w ? Math.max(1.5, Math.min(6, parseFloat(ln.attrs.w) / 12700 * 1.25)) : 2
+            });
+            continue;
+          }
+          if (!hasVisibleBox && txBlock) {
+            skeletons.push({
+              type: "text",
+              x: box.x,
+              y: box.y,
+              width: Math.max(40, box.w),
+              text: txBlock.text,
+              fontSize: txBlock.fontSizePx,
+              fontFamily: txBlock.fontFamily,
+              strokeColor: txBlock.color,
+              textAlign: txBlock.textAlign,
+              angle: box.angle
+            });
+            continue;
+          }
+          const shapeType = prstGeom === "ellipse" || prstGeom === "oval" ? "ellipse" : prstGeom === "diamond" || prstGeom === "flowChartDecision" ? "diamond" : "rectangle";
+          const isRounded = shapeType === "rectangle" && (prstGeom === "roundRect" || prstGeom === "snip2SameRect" || prstGeom.includes("Round") || prstGeom === "flowChartTerminator");
+          const strokeWidth = ln?.attrs.w ? Math.max(1.5, Math.min(6, parseFloat(ln.attrs.w) / 12700 * 1.25)) : strokeColor ? 2 : 1;
+          const dashVal = findChild(ln, "prstDash")?.attrs.val ?? "";
+          const strokeStyle = dashVal.includes("dot") ? "dotted" : dashVal.includes("dash") ? "dashed" : "solid";
+          skeletons.push({
+            type: shapeType,
+            x: box.x,
+            y: box.y,
+            width: Math.max(16, box.w),
+            height: Math.max(16, box.h),
+            angle: box.angle,
+            strokeColor: strokeColor ?? bgColor ?? "#1b1b1f",
+            backgroundColor: bgColor ?? "transparent",
+            fillStyle: "solid",
+            strokeWidth,
+            strokeStyle,
+            opacity: fillInfo.opacity ?? 100,
+            roundness: isRounded ? { type: 3 } : null,
+            ...txBlock ? {
+              label: {
+                text: txBlock.text,
+                fontSize: txBlock.fontSizePx,
+                fontFamily: txBlock.fontFamily,
+                strokeColor: txBlock.color,
+                textAlign: txBlock.textAlign,
+                verticalAlign: txBlock.verticalAlign
+              }
+            } : {}
+          });
+        }
+      }
+    };
+    walkShapeTree(findChild(cSld, "spTree"), null);
+    parsedSlides.push({
+      index: sIdx,
+      title: (slideTitle || fallbackHeading || `Slide ${sIdx + 1}`).slice(0, 72),
+      notes,
+      backgroundColor: slideBgColor,
+      skeletons,
+      images
+    });
+  }
+  return {
+    title: title || fallbackTitle,
+    author,
+    aspectRatio,
+    slideWidth: dims.width,
+    slideHeight: dims.height,
+    slides: parsedSlides,
+    files: binaryFiles
+  };
+};
+var insertImportedPptxIntoDeck = (api, parsed, settings, options = {}) => {
+  const mode = options.mode ?? "replace";
+  const existingElements = mode === "replace" ? [] : [...api.getSceneElements()];
+  const existingSlides = mode === "replace" ? [] : resolveSlides(existingElements, settings);
+  const startOrder = existingSlides.length;
+  const baseOffsetX = existingSlides.length ? Math.max(...existingSlides.map((s) => s.frame.x + s.frame.width)) + 260 : 0;
+  const fileValues = Object.values(parsed.files);
+  if (fileValues.length > 0) {
+    api.addFiles(fileValues);
+  }
+  const w = parsed.slideWidth;
+  const h = parsed.slideHeight;
+  const newElements = [];
+  let firstSlideId = null;
+  let totalChildren = 0;
+  let totalImages = 0;
+  let notesImported = 0;
+  parsed.slides.forEach((slide, idx) => {
+    const col = idx % 3;
+    const row = Math.floor(idx / 3);
+    const ox = baseOffsetX + col * (w + 260);
+    const oy = row * (h + 220);
+    const frameId = randomId();
+    if (idx === 0) {
+      firstSlideId = frameId;
+    }
+    if (slide.notes.trim()) {
+      notesImported++;
+    }
+    const imgElements = slide.images.map((img) => {
+      totalImages++;
+      return newImageElement({
+        type: "image",
+        x: ox + img.x,
+        y: oy + img.y,
+        width: img.width,
+        height: img.height,
+        angle: img.angle,
+        fileId: img.fileId,
+        status: "saved",
+        frameId
+      });
+    });
+    const shiftedSkeletons = slide.skeletons.map((sk) => ({
+      ...sk,
+      x: (sk.x ?? 0) + ox,
+      y: (sk.y ?? 0) + oy
+    }));
+    const convertedVector = shiftedSkeletons.length ? convertToExcalidrawElements(shiftedSkeletons, {
+      regenerateIds: true
+    }).map((el) => ({ ...el, frameId })) : [];
+    const frame = newFrameElement({
+      x: ox,
+      y: oy,
+      width: w,
+      height: h,
+      name: slide.title,
+      customData: {
+        excalideck: {
+          ...DEFAULT_SLIDE_DATA,
+          isSlide: true,
+          order: startOrder + idx,
+          transition: settings.defaultTransition,
+          transitionDuration: settings.defaultDuration,
+          backgroundColor: slide.backgroundColor,
+          pattern: "none",
+          notes: slide.notes
+        }
+      }
+    });
+    frame.id = frameId;
+    const slideChildren = [...imgElements, ...convertedVector];
+    totalChildren += slideChildren.length;
+    newElements.push(...slideChildren, frame);
+  });
+  const combined = [...existingElements, ...newElements];
+  api.updateScene({
+    elements: syncInvalidIndices(combined),
+    captureUpdate: CaptureUpdateAction.IMMEDIATELY
+  });
+  if (options.autoAnimate && parsed.slides.length > 0) {
+    runAutomaticaAnimator(
+      api,
+      { ...settings, aspectRatio: parsed.aspectRatio },
+      options.autoAnimateOptions ?? {
+        style: "editorial-sketch",
+        pacing: "click-beats",
+        intensity: "light",
+        choreographTransitions: true
+      }
+    );
+  }
+  return {
+    slidesImported: parsed.slides.length,
+    elementsImported: totalChildren,
+    imagesImported: totalImages,
+    notesImported,
+    firstSlideId,
+    aspectRatio: parsed.aspectRatio,
+    deckTitle: parsed.title
+  };
+};
+
 // cli/excalideck.ts
 var installHeadlessTextMetrics = () => {
   if (typeof globalThis.window === "undefined") {
@@ -21884,7 +23190,7 @@ var writeOutputs = (opts) => {
     const htmlSlides = slides.map((s) => ({
       title: s.title,
       notes: s.data.notes || "",
-      svg: renderSlideToHeadlessSvg(s, opts.settings),
+      svg: renderSlideToHeadlessSvg(s, opts.settings, opts.files),
       bg: s.data.backgroundColor || theme.slideBg
     }));
     const html = buildStandaloneHtmlDocument(opts.settings.title, htmlSlides);
@@ -21916,11 +23222,105 @@ var printCheckReportHuman = (report, label) => {
     console.log(`          Fix: ${issue.suggestion}`);
   }
 };
-var runBuildCommand = (parsed) => {
+var runImportPptxCommand = async (parsed) => {
   const inputPath = parsed.positionals[0];
   if (!inputPath) {
-    console.error("Usage: excalideck build <input.md> [-o out.excalideck.json|out.html] [options]");
+    console.error(
+      "Usage: excalideck import <deck.pptx> [-o out.excalideck.json|out.html] [--animate light|balanced|none] [--check]"
+    );
     process.exit(1);
+  }
+  const absIn = path.resolve(inputPath);
+  if (!fs.existsSync(absIn)) {
+    console.error(`Input file not found: ${absIn}`);
+    process.exit(1);
+  }
+  const rawBytes = new Uint8Array(fs.readFileSync(absIn));
+  const stem = path.basename(absIn).replace(/\.pptx$/i, "");
+  const parsedPptx = await parsePptxBuffer(rawBytes, stem);
+  const themeId = normalizeTheme(parsed.flags.theme);
+  const title = typeof parsed.flags.title === "string" ? parsed.flags.title : parsedPptx.title || stem;
+  const settings = {
+    ...DEFAULT_CLI_SETTINGS,
+    title,
+    author: typeof parsed.flags.author === "string" ? parsed.flags.author : parsedPptx.author,
+    themeId,
+    aspectRatio: parsedPptx.aspectRatio,
+    showSlideNumbers: !parsed.flags["no-numbers"],
+    footerText: typeof parsed.flags.footer === "string" ? parsed.flags.footer : DEFAULT_CLI_SETTINGS.footerText
+  };
+  const theme = getDeckTheme(themeId);
+  const harness = createHeadlessApi(theme.editorTheme);
+  const intensity = parsed.flags["no-animate"] ? "none" : parsed.flags.animate !== void 0 ? normalizeIntensity(parsed.flags.animate) : "none";
+  const result = insertImportedPptxIntoDeck(harness.api, parsedPptx, settings, {
+    mode: "replace",
+    autoAnimate: intensity !== "none",
+    autoAnimateOptions: intensity !== "none" ? {
+      style: normalizeStyle(parsed.flags.style),
+      pacing: normalizePacing(parsed.flags.pacing),
+      intensity,
+      choreographTransitions: true
+    } : void 0
+  });
+  if (typeof parsed.flags.layout === "string") {
+    const layout = parsed.flags.layout.toLowerCase();
+    if (["strip", "grid", "spiral", "diagonal"].includes(layout)) {
+      arrangeSlidesSpatially(harness.api, layout, settings);
+    }
+  }
+  const elements = harness.getElements();
+  const checkReport = checkDeckScene(elements, settings, {
+    strict: Boolean(parsed.flags.strict)
+  });
+  const written = writeOutputs({
+    elements,
+    settings,
+    appState: harness.getAppState(),
+    files: harness.getFiles(),
+    outPath: typeof parsed.flags.out === "string" ? parsed.flags.out : void 0,
+    jsonOut: typeof parsed.flags["json-out"] === "string" ? parsed.flags["json-out"] : void 0,
+    htmlOut: typeof parsed.flags["html-out"] === "string" ? parsed.flags["html-out"] : void 0,
+    format: typeof parsed.flags.format === "string" ? parsed.flags.format : void 0,
+    defaultStem: path.join(path.dirname(absIn), stem)
+  });
+  if (parsed.flags["report-json"] || parsed.flags.json) {
+    console.log(
+      JSON.stringify(
+        {
+          ok: parsed.flags.check || parsed.flags.strict ? checkReport.ok : true,
+          title: settings.title,
+          ...result,
+          outputs: written,
+          check: checkReport
+        },
+        null,
+        2
+      )
+    );
+  } else {
+    console.log(
+      `Imported PowerPoint "${settings.title}" (${result.slidesImported} slides, ${result.elementsImported} elements, ${result.imagesImported} images, ${result.notesImported} notes, aspect=${result.aspectRatio})`
+    );
+    for (const file of written) {
+      console.log(`  -> ${file}`);
+    }
+    if (parsed.flags.check || parsed.flags.strict || checkReport.summary.errors > 0) {
+      printCheckReportHuman(checkReport, path.basename(absIn));
+    }
+  }
+  if ((parsed.flags.check || parsed.flags.strict) && !checkReport.ok) {
+    process.exit(1);
+  }
+};
+var runBuildCommand = async (parsed) => {
+  const inputPath = parsed.positionals[0];
+  if (!inputPath) {
+    console.error("Usage: excalideck build <input.md | input.pptx> [-o out.excalideck.json|out.html] [options]");
+    process.exit(1);
+  }
+  if (/\.pptx$/i.test(inputPath)) {
+    await runImportPptxCommand(parsed);
+    return;
   }
   const absIn = path.resolve(inputPath);
   if (!fs.existsSync(absIn)) {
@@ -22012,10 +23412,10 @@ var runBuildCommand = (parsed) => {
     process.exit(1);
   }
 };
-var runCheckCommand = (parsed) => {
+var runCheckCommand = async (parsed) => {
   const inputPath = parsed.positionals[0];
   if (!inputPath) {
-    console.error("Usage: excalideck check <deck.excalideck.json | deck.md> [--strict] [--json]");
+    console.error("Usage: excalideck check <deck.excalideck.json | deck.md | deck.pptx> [--strict] [--json]");
     process.exit(1);
   }
   const absIn = path.resolve(inputPath);
@@ -22023,18 +23423,35 @@ var runCheckCommand = (parsed) => {
     console.error(`Input file not found: ${absIn}`);
     process.exit(1);
   }
-  const rawText = fs.readFileSync(absIn, "utf8");
   let elements = [];
   let settings = {
     ...DEFAULT_CLI_SETTINGS,
     themeId: normalizeTheme(parsed.flags.theme),
     aspectRatio: normalizeAspect(parsed.flags.aspect)
   };
-  if (/\.md$/i.test(absIn)) {
+  if (/\.pptx$/i.test(absIn)) {
+    const parsedPptx = await parsePptxBuffer(
+      new Uint8Array(fs.readFileSync(absIn)),
+      path.basename(absIn).replace(/\.pptx$/i, "")
+    );
+    settings = {
+      ...settings,
+      title: parsedPptx.title,
+      aspectRatio: parsedPptx.aspectRatio
+    };
+    const harness = createHeadlessApi(getDeckTheme(settings.themeId).editorTheme);
+    insertImportedPptxIntoDeck(harness.api, parsedPptx, settings, {
+      mode: "replace",
+      autoAnimate: false
+    });
+    elements = harness.getElements();
+  } else if (/\.md$/i.test(absIn)) {
+    const rawText = fs.readFileSync(absIn, "utf8");
     const harness = createHeadlessApi(getDeckTheme(settings.themeId).editorTheme);
     generateDeckFromMarkdown(harness.api, rawText, settings, "replace");
     elements = harness.getElements();
   } else {
+    const rawText = fs.readFileSync(absIn, "utf8");
     const json = JSON.parse(rawText);
     if (!Array.isArray(json.elements)) {
       console.error("Invalid Excalideck JSON: missing `elements` array.");
@@ -22223,8 +23640,9 @@ var printHelp = () => {
   console.log(`Excalideck Headless CLI \u2014 Build, verify, and ship spatial decks without a browser
 
 USAGE
-  excalideck build <deck.md> [options]       Build .excalideck.json and/or standalone .html from Markdown + Mermaid
-  excalideck check <deck.json|deck.md>       Flag overlapping boxes, clipped text, out-of-frame elements & step gaps
+  excalideck build <deck.md|deck.pptx>       Build .excalideck.json and/or standalone .html from Markdown, Mermaid, or PowerPoint
+  excalideck import <deck.pptx> [options]    Convert PowerPoint (.pptx) slides, shapes, text, images & notes to Excalideck
+  excalideck check <json|md|pptx>            Flag overlapping boxes, clipped text, out-of-frame elements & step gaps
   excalideck pr <url|patch|--git|--demo>     Generate a "Fly Through Any PR" spatial keynote with Zoom-Dive & Magic Move
   excalideck inspect <deck.excalideck.json>  Print slide order, transitions, build steps, portals & notes
 
@@ -22256,10 +23674,13 @@ var main = async () => {
   }
   switch (parsed.command) {
     case "build":
-      runBuildCommand(parsed);
+      await runBuildCommand(parsed);
+      break;
+    case "import":
+      await runImportPptxCommand(parsed);
       break;
     case "check":
-      runCheckCommand(parsed);
+      await runCheckCommand(parsed);
       break;
     case "pr":
       await runPRCommand(parsed);

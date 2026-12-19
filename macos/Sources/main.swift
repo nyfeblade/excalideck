@@ -641,7 +641,7 @@ final class ExcalideckAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
     mainMenu.addItem(fileItem)
     let fileMenu = NSMenu(title: "File")
     fileMenu.addItem(withTitle: "New Excalideck Window", action: #selector(menuNewWindow), keyEquivalent: "n")
-    let importItem = fileMenu.addItem(withTitle: "Import from excalidraw.com…", action: #selector(menuImportExcalidraw), keyEquivalent: "i")
+    let importItem = fileMenu.addItem(withTitle: "Import PowerPoint (.pptx) / excalidraw.com…", action: #selector(menuImportExcalidraw), keyEquivalent: "i")
     importItem.keyEquivalentModifierMask = [.command, .shift]
     let consoleItem = fileMenu.addItem(withTitle: "Open Presenter Console", action: #selector(menuOpenPresenterConsole), keyEquivalent: "p")
     consoleItem.keyEquivalentModifierMask = [.command, .shift]
@@ -751,7 +751,7 @@ final class ExcalideckAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
 
   @objc private func menuImportExcalidraw() {
     mainWebView?.evaluateJavaScript(
-      "document.querySelector('.excalideck-top-island button[title*=\"excalidraw.com\"]')?.click();"
+      "document.querySelector('.excalideck-top-island button[title*=\"Import\"]')?.click();"
     )
   }
 

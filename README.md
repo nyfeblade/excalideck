@@ -54,12 +54,11 @@ Engine-level extensions inside Excalidraw's Canvas2D renderer (`packages/element
 - **60fps Magic Move**: Clone any slide (`✦ Magic Clone`) or auto-link matching shapes across slides so positions, sizes, rotations, and opacity morph fluidly while the camera flies.
 - **True Hand-Drawn Draw-On**: Progressive capsule-corridor ink tracing with a glowing live pen nib for arrows/lines/freedraw, perimeter-to-fill blooms for shapes, and line-by-line reveals for text.
 
-### 4. Import Directly from `excalidraw.com`
-Click **`⤴ Import`** (`⇧⌘I`) to bring in existing drawings from normal [excalidraw.com](https://excalidraw.com):
-- **Shareable Links**: Paste any `https://excalidraw.com/#json=<id>,<key>` URL — Excalideck fetches, AES-GCM decrypts locally, pulls embedded images, and converts straight into editable slide(s).
-- **Files**: Drag-and-drop `.excalidraw`, `.png`, or `.svg` files exported with "Embed scene".
-- **Paste JSON**: Paste raw Excalidraw JSON or clipboard elements.
-- Choose **Auto-Fit New Slide**, **Smart Multi-Slide Split** (splits frames or spatial clusters automatically), or **Replace Whole Deck**, with optional one-click Automatica animation on import.
+### 4. Import PowerPoint (`.pptx`) & Drawings from `excalidraw.com`
+Click **`⤴ Import`** (`⇧⌘I`) — or drag & drop a **`.pptx`** file straight onto the Excalideck canvas:
+- **PowerPoint (`.pptx`) Import (100% Local Offline)**: Unpacks OOXML presentations from PowerPoint, Google Slides, Keynote, Canva, or Excalideck exports — preserving slide order, aspect ratio, theme colors, editable shapes, text boxes, bullets, tables, arrows/connectors, embedded images, and **speaker notes**, with optional one-click Automatica choreography.
+- **Shareable `excalidraw.com` Links**: Paste any `https://excalidraw.com/#json=<id>,<key>` URL — Excalideck fetches, AES-GCM decrypts locally, pulls embedded images, and converts straight into editable slide(s).
+- **Excalidraw Files & JSON**: Drag-and-drop `.excalidraw`, `.png`, or `.svg` files exported with "Embed scene", or paste raw JSON.
 
 ### 5. Dual-Screen Presenter Studio & Live Stage Tools
 - Dedicated **Presenter Console** (`?presenter=1`) synced in real time via `BroadcastChannel` — shows current slide, next slide preview, Markdown speaker notes, elapsed timer, clickable filmstrip, and remote laser/spotlight control.
@@ -93,12 +92,15 @@ Embed full 60fps Magic Move, Nested Zoom-Dive, and live pen-nib draw-on inside a
 
 Or push decks and drive playback over `postMessage` (`excalideck:ready`, `excalideck:load`, `excalideck:next`, `excalideck:prev`, `excalideck:goto`, `excalideck:overview`, `excalideck:state`). See [`SKILL.md`](SKILL.md) for the full protocol.
 
-### 10. Headless Node CLI (`build`, `check`, `pr`, `inspect`) + AI Agent `SKILL.md`
-Author and verify decks without a browser — ideal for Claude Code, Grok Bot, Codex, and CI pipelines:
+### 10. Headless Node CLI (`build`, `import`, `check`, `pr`, `inspect`) + AI Agent `SKILL.md`
+Author, convert, and verify decks without a browser — ideal for Claude Code, Grok Bot, Codex, and CI pipelines:
 
 ```bash
 # Build .excalideck.json + standalone .html from Markdown + Mermaid and verify layout
 node cli/excalideck.mjs build deck.md --format both --animate light --check --strict
+
+# Import a PowerPoint (.pptx) deck into an animated .excalideck.json or standalone .html
+node cli/excalideck.mjs import deck.pptx --format both --animate light --check
 
 # Flag overlapping boxes, clipped text, out-of-frame elements & duplicate slide orders
 node cli/excalideck.mjs check deck.excalideck.json --strict --json

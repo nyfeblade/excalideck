@@ -31,6 +31,10 @@ import {
   parseGitHubTarget,
   parseUnifiedDiff,
 } from "../prKeynoteGenerator";
+import {
+  insertImportedPptxIntoDeck,
+  parsePptxBuffer,
+} from "../pptxImporter";
 import { DEFAULT_DECK_SETTINGS } from "../store";
 import { getElementDeckData } from "../types";
 import {
@@ -649,5 +653,233 @@ index 111..222 100644
     ]);
     expect(html).toContain("<!DOCTYPE html>");
     expect(html).toContain(slides[0].title);
+  });
+
+  it("imports PowerPoint (.pptx) decks round-trip and unpacks DEFLATE vector shapes, bullets, arrows, tables, images & notes", async () => {
+    const tinyPng = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+      0x49, 0x48, 0x44, 0x52,
+    ]);
+
+    // 1. Round-trip Excalideck's own OOXML .pptx export!
+    const exportedPptx = buildPptxArchive({
+      title: "Quarterly Sync",
+      aspectRatio: "16:9",
+      slides: [
+        {
+          title: "Executive Overview",
+          notes: "Open with Q4 latency wins.\nEmphasize zero downtime.",
+          pngBytes: tinyPng,
+        },
+        {
+          title: "Roadmap 2027",
+          notes: "Highlight spatial keynote launch.",
+          pngBytes: tinyPng,
+        },
+      ],
+    });
+
+    const parsedRoundTrip = await parsePptxBuffer(exportedPptx);
+    expect(parsedRoundTrip.title).toBe("Quarterly Sync");
+    expect(parsedRoundTrip.aspectRatio).toBe("16:9");
+    expect(parsedRoundTrip.slides).toHaveLength(2);
+    expect(parsedRoundTrip.slides[0].title).toBe("Executive Overview");
+    expect(parsedRoundTrip.slides[0].notes).toContain("Open with Q4 latency wins.");
+    expect(parsedRoundTrip.slides[0].images).toHaveLength(1);
+    expect(parsedRoundTrip.slides[1].title).toBe("Roadmap 2027");
+    expect(parsedRoundTrip.slides[1].notes).toContain("spatial keynote");
+
+    let scene: any[] = [];
+    const addedFiles: any[] = [];
+    const mockApi: any = {
+      getSceneElements: () => scene,
+      getAppState: () => ({ theme: "light", viewBackgroundColor: "#f5f5fa" }),
+      getFiles: () => Object.fromEntries(addedFiles.map((f) => [f.id, f])),
+      addFiles: (fs: any[]) => addedFiles.push(...fs),
+      updateScene: ({ elements }: any) => {
+        if (elements) {
+          scene = elements;
+        }
+      },
+    };
+
+    const rtInsert = insertImportedPptxIntoDeck(
+      mockApi,
+      parsedRoundTrip,
+      DEFAULT_DECK_SETTINGS,
+      { mode: "replace", autoAnimate: false },
+    );
+    expect(rtInsert.slidesImported).toBe(2);
+    expect(rtInsert.imagesImported).toBe(2);
+    expect(rtInsert.notesImported).toBe(2);
+    expect(addedFiles).toHaveLength(2);
+    const rtSlides = resolveSlides(scene, DEFAULT_DECK_SETTINGS);
+    expect(rtSlides.map((s) => s.title)).toEqual([
+      "Executive Overview",
+      "Roadmap 2027",
+    ]);
+    expect(rtSlides[0].data.notes).toContain("Emphasize zero downtime.");
+
+    // 2. Real DEFLATE-compressed vector PPTX (shapes, bullets, theme colors, arrow, table & notes)
+    const zlib = await import("node:zlib");
+    const encoder = new TextEncoder();
+    const buildDeflatedZip = (entries: { name: string; data: Uint8Array | string }[]) => {
+      const localParts: Uint8Array[] = [];
+      const centralParts: Uint8Array[] = [];
+      let offset = 0;
+      for (const e of entries) {
+        const nameBytes = encoder.encode(e.name);
+        const raw = typeof e.data === "string" ? encoder.encode(e.data) : e.data;
+        const comp = new Uint8Array(zlib.deflateRawSync(raw));
+        const lh = new Uint8Array(30 + nameBytes.length);
+        const lv = new DataView(lh.buffer);
+        lv.setUint32(0, 0x04034b50, true);
+        lv.setUint16(4, 20, true);
+        lv.setUint16(8, 8, true); // DEFLATE
+        lv.setUint32(18, comp.length, true);
+        lv.setUint32(22, raw.length, true);
+        lv.setUint16(26, nameBytes.length, true);
+        lh.set(nameBytes, 30);
+
+        const ch = new Uint8Array(46 + nameBytes.length);
+        const cv = new DataView(ch.buffer);
+        cv.setUint32(0, 0x02014b50, true);
+        cv.setUint16(4, 20, true);
+        cv.setUint16(6, 20, true);
+        cv.setUint16(10, 8, true); // DEFLATE
+        cv.setUint32(20, comp.length, true);
+        cv.setUint32(24, raw.length, true);
+        cv.setUint16(28, nameBytes.length, true);
+        cv.setUint32(42, offset, true);
+        ch.set(nameBytes, 46);
+
+        localParts.push(lh, comp);
+        centralParts.push(ch);
+        offset += lh.length + comp.length;
+      }
+      const cdSize = centralParts.reduce((s, p) => s + p.length, 0);
+      const eocd = new Uint8Array(22);
+      const ev = new DataView(eocd.buffer);
+      ev.setUint32(0, 0x06054b50, true);
+      ev.setUint16(8, entries.length, true);
+      ev.setUint16(10, entries.length, true);
+      ev.setUint32(12, cdSize, true);
+      ev.setUint32(16, offset, true);
+      const out = new Uint8Array(offset + cdSize + 22);
+      let c = 0;
+      for (const p of [...localParts, ...centralParts, eocd]) {
+        out.set(p, c);
+        c += p.length;
+      }
+      return out;
+    };
+
+    const vectorPptx = buildDeflatedZip([
+      {
+        name: "docProps/core.xml",
+        data: `<?xml version="1.0"?><cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Vector Architecture Deck</dc:title><dc:creator>Luke</dc:creator></cp:coreProperties>`,
+      },
+      {
+        name: "ppt/presentation.xml",
+        data: `<?xml version="1.0"?><p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst><p:sldSz cx="12192000" cy="6858000"/></p:presentation>`,
+      },
+      {
+        name: "ppt/_rels/presentation.xml.rels",
+        data: `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/></Relationships>`,
+      },
+      {
+        name: "ppt/theme/theme1.xml",
+        data: `<?xml version="1.0"?><a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:themeElements><a:clrScheme name="Custom"><a:dk1><a:srgbClr val="111111"/></a:dk1><a:lt1><a:srgbClr val="FFFFFF"/></a:lt1><a:accent1><a:srgbClr val="6965DB"/></a:accent1></a:clrScheme></a:themeElements></a:theme>`,
+      },
+      {
+        name: "ppt/slides/_rels/slide1.xml.rels",
+        data: `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdN" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide1.xml"/></Relationships>`,
+      },
+      {
+        name: "ppt/notesSlides/notesSlide1.xml",
+        data: `<?xml version="1.0"?><p:notes xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:nvSpPr><p:nvPr><p:ph type="body"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>Explain the gateway to worker flow.</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:notes>`,
+      },
+      {
+        name: "ppt/slides/slide1.xml",
+        data: `<?xml version="1.0"?>
+<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+  <p:cSld>
+    <p:bg><p:bgPr><a:solidFill><a:srgbClr val="1B1C26"/></a:solidFill></p:bgPr></p:bg>
+    <p:spTree>
+      <p:sp>
+        <p:nvSpPr><p:cNvSpPr txBox="1"/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>
+        <p:spPr><a:xfrm><a:off x="600000" y="350000"/><a:ext cx="9000000" cy="800000"/></a:xfrm></p:spPr>
+        <p:txBody><a:p><a:r><a:rPr sz="3600"/><a:t>Edge Sync Architecture</a:t></a:r></a:p></p:txBody>
+      </p:sp>
+      <p:sp>
+        <p:nvSpPr><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+        <p:spPr>
+          <a:xfrm><a:off x="600000" y="1600000"/><a:ext cx="2800000" cy="1400000"/></a:xfrm>
+          <a:prstGeom prst="roundRect"/>
+          <a:solidFill><a:schemeClr val="accent1"/></a:solidFill>
+        </p:spPr>
+        <p:txBody><a:p><a:pPr algn="ctr"/><a:r><a:rPr sz="2000"/><a:t>API Gateway</a:t></a:r></a:p></p:txBody>
+      </p:sp>
+      <p:cxnSp>
+        <p:spPr>
+          <a:xfrm><a:off x="3500000" y="2300000"/><a:ext cx="1400000" cy="0"/></a:xfrm>
+          <a:ln w="25400"><a:solidFill><a:srgbClr val="A8A5FF"/></a:solidFill><a:tailEnd type="triangle"/></a:ln>
+        </p:spPr>
+      </p:cxnSp>
+      <p:sp>
+        <p:nvSpPr><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+        <p:spPr>
+          <a:xfrm><a:off x="5000000" y="1600000"/><a:ext cx="2400000" cy="1400000"/></a:xfrm>
+          <a:prstGeom prst="ellipse"/>
+          <a:solidFill><a:srgbClr val="2B8A3E"/></a:solidFill>
+        </p:spPr>
+        <p:txBody><a:p><a:r><a:rPr sz="2000"/><a:t>Worker</a:t></a:r></a:p></p:txBody>
+      </p:sp>
+      <p:graphicFrame>
+        <p:xfrm><a:off x="600000" y="3600000"/><a:ext cx="6800000" cy="2000000"/></p:xfrm>
+        <a:graphic><a:graphicData><a:tbl>
+          <a:tblGrid><a:gridCol w="3400000"/><a:gridCol w="3400000"/></a:tblGrid>
+          <a:tr h="900000"><a:tc><a:txBody><a:p><a:r><a:t>Metric</a:t></a:r></a:p></a:txBody></a:tc><a:tc><a:txBody><a:p><a:r><a:t>Value</a:t></a:r></a:p></a:txBody></a:tc></a:tr>
+          <a:tr h="900000"><a:tc><a:txBody><a:p><a:r><a:t>p99 Sync</a:t></a:r></a:p></a:txBody></a:tc><a:tc><a:txBody><a:p><a:r><a:t>18ms</a:t></a:r></a:p></a:txBody></a:tc></a:tr>
+        </a:tbl></a:graphicData></a:graphic>
+      </p:graphicFrame>
+    </p:spTree>
+  </p:cSld>
+</p:sld>`,
+      },
+    ]);
+
+    const parsedVec = await parsePptxBuffer(vectorPptx);
+    expect(parsedVec.title).toBe("Vector Architecture Deck");
+    expect(parsedVec.author).toBe("Luke");
+    expect(parsedVec.slides).toHaveLength(1);
+    expect(parsedVec.slides[0].title).toBe("Edge Sync Architecture");
+    expect(parsedVec.slides[0].backgroundColor).toBe("#1b1c26");
+    expect(parsedVec.slides[0].notes).toBe("Explain the gateway to worker flow.");
+
+    scene = [];
+    const vecInsert = insertImportedPptxIntoDeck(
+      mockApi,
+      parsedVec,
+      DEFAULT_DECK_SETTINGS,
+      {
+        mode: "replace",
+        autoAnimate: true,
+        autoAnimateOptions: {
+          style: "editorial-sketch",
+          pacing: "click-beats",
+          intensity: "light",
+        },
+      },
+    );
+    expect(vecInsert.slidesImported).toBe(1);
+    const vecSlides = resolveSlides(scene, DEFAULT_DECK_SETTINGS);
+    const types = vecSlides[0].elements.map((e) => e.type);
+    expect(types).toContain("text");
+    expect(types).toContain("rectangle");
+    expect(types).toContain("ellipse");
+    expect(types).toContain("arrow");
+    // 1 title + 1 rounded rect + 1 arrow + 1 ellipse + 4 table cells + bound text labels
+    expect(vecSlides[0].elements.filter((e) => e.type === "rectangle").length).toBeGreaterThanOrEqual(5);
   });
 });
