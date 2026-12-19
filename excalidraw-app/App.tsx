@@ -152,6 +152,10 @@ import {
 } from "./deck/ExcalideckController";
 import { DeckTopBar } from "./deck/components/DeckTopBar";
 import { PresenterConsole } from "./deck/components/PresenterConsole";
+import {
+  parseEmbedConfig,
+  type EmbedPlayerConfig,
+} from "./deck/embedPlayer";
 import { loadShowcaseDeck } from "./deck/showcaseDeck";
 import {
   autoAnimateModalOpenAtom,
@@ -160,6 +164,7 @@ import {
   deckSceneRevisionAtom,
   deckSettingsAtom,
   importModalOpenAtom,
+  prKeynoteModalOpenAtom,
 } from "./deck/store";
 
 import type { CollabAPI } from "./collab/Collab";
@@ -206,7 +211,14 @@ if (window.self !== window.top) {
   try {
     const parentUrl = new URL(document.referrer);
     const currentUrl = new URL(window.location.href);
-    if (parentUrl.origin === currentUrl.origin) {
+    const isEmbedPlayer = parseEmbedConfig(currentUrl.search).embed;
+    const parentIsAlsoEmbed = parseEmbedConfig(parentUrl.search).embed;
+    // Allow hubs on the same origin (e.g., GitHub Pages or localhost) to embed
+    // Excalideck via ?embed=1 while still preventing recursive self-embedding.
+    if (
+      parentUrl.origin === currentUrl.origin &&
+      (!isEmbedPlayer || parentIsAlsoEmbed)
+    ) {
       isSelfEmbedding = true;
     }
   } catch (error) {
@@ -230,12 +242,34 @@ const shareableLinkConfirmDialog = {
 const initializeScene = async (opts: {
   collabAPI: CollabAPI | null;
   excalidrawAPI: ExcalidrawImperativeAPI;
+  embedConfig?: EmbedPlayerConfig;
 }): Promise<
   { scene: ExcalidrawInitialDataState | null } & (
     | { isExternalScene: true; id: string; key: string }
     | { isExternalScene: false; id?: null; key?: null }
   )
 > => {
+  // In URL-driven embed / deckUrl player mode, start with a clean isolated scene
+  // instead of reading or overwriting the user's local IndexedDB deck.
+  if (opts.embedConfig?.embed || opts.embedConfig?.deckUrl) {
+    return {
+      scene: {
+        elements: [],
+        appState: restoreAppState(
+          {
+            viewModeEnabled: Boolean(opts.embedConfig.embed),
+            zenModeEnabled: Boolean(opts.embedConfig.embed),
+            ...(opts.embedConfig.themeOverride
+              ? { theme: opts.embedConfig.themeOverride }
+              : {}),
+          },
+          null,
+        ),
+      },
+      isExternalScene: false,
+    };
+  }
+
   const searchParams = new URLSearchParams(window.location.search);
   const id = searchParams.get("id");
   const jsonBackendMatch = window.location.hash.match(
@@ -387,9 +421,11 @@ const initializeScene = async (opts: {
 
 const ExcalidrawWrapper = () => {
   const excalidrawAPI = useExcalidrawAPI();
+  const embedConfig = useMemo(() => parseEmbedConfig(), []);
+  const isEmbedMode = embedConfig.embed;
 
   const [errorMessage, setErrorMessage] = useState("");
-  const isCollabDisabled = isRunningInIframe();
+  const isCollabDisabled = isRunningInIframe() || isEmbedMode;
 
   const { editorTheme, appTheme, setAppTheme } = useHandleAppTheme();
 
@@ -478,18 +514,22 @@ const ExcalidrawWrapper = () => {
       }
       forceRefresh((prev) => !prev);
     }
-  }, [excalidrawAPI]);
+  }, [excalidrawAPI, isEmbedMode]);
 
   // ?collaborators=<N> — populate the canvas with N static fake
   // collaborators for exercising avatar/UserList UI without a real
   // collab room
   useSimulatedCollaborators(excalidrawAPI);
 
-  const deckActions = useExcalideckController(excalidrawAPI);
+  const deckActions = useExcalideckController(excalidrawAPI, {
+    embedConfig,
+    onApplyEditorTheme: (theme) => setAppTheme(theme),
+  });
   const deckSettings = useAtomValue(deckSettingsAtom);
   const [, setAutoAnimateOpen] = useAtom(autoAnimateModalOpenAtom);
   const [, setImportExcalidrawOpen] = useAtom(importModalOpenAtom);
   const [, setDeckGeneratorOpen] = useAtom(deckGeneratorOpenAtom);
+  const [, setPrKeynoteOpen] = useAtom(prKeynoteModalOpenAtom);
   const [, setDeckExportOpen] = useAtom(deckExportModalOpenAtom);
   const [, bumpDeckRevision] = useAtom(deckSceneRevisionAtom);
 
@@ -595,10 +635,14 @@ const ExcalidrawWrapper = () => {
       return;
     }
 
-    initializeScene({ collabAPI, excalidrawAPI }).then(async (data) => {
-      loadImages(data, /* isInitialLoad */ true);
-      initialStatePromiseRef.current.promise.resolve(data.scene);
-    });
+    initializeScene({ collabAPI, excalidrawAPI, embedConfig }).then(
+      async (data) => {
+        if (!isEmbedMode) {
+          loadImages(data, /* isInitialLoad */ true);
+        }
+        initialStatePromiseRef.current.promise.resolve(data.scene);
+      },
+    );
 
     const onHashChange = async (event: HashChangeEvent) => {
       event.preventDefault();
@@ -628,7 +672,7 @@ const ExcalidrawWrapper = () => {
     };
 
     const syncData = debounce(() => {
-      if (isTestEnv()) {
+      if (isTestEnv() || isEmbedMode) {
         return;
       }
       if (
@@ -695,10 +739,15 @@ const ExcalidrawWrapper = () => {
     }, SYNC_BROWSER_TABS_TIMEOUT);
 
     const onUnload = () => {
-      LocalData.flushSave();
+      if (!isEmbedMode) {
+        LocalData.flushSave();
+      }
     };
 
     const visibilityChange = (event: FocusEvent | Event) => {
+      if (isEmbedMode) {
+        return;
+      }
       if (event.type === EVENT.BLUR || document.hidden) {
         LocalData.flushSave();
       }
@@ -726,9 +775,20 @@ const ExcalidrawWrapper = () => {
         false,
       );
     };
-  }, [isCollabDisabled, collabAPI, excalidrawAPI, setLangCode, loadImages]);
+  }, [
+    isCollabDisabled,
+    collabAPI,
+    excalidrawAPI,
+    setLangCode,
+    loadImages,
+    embedConfig,
+    isEmbedMode,
+  ]);
 
   useEffect(() => {
+    if (isEmbedMode) {
+      return;
+    }
     const unloadHandler = (event: BeforeUnloadEvent) => {
       LocalData.flushSave();
 
@@ -751,7 +811,7 @@ const ExcalidrawWrapper = () => {
     return () => {
       window.removeEventListener(EVENT.BEFORE_UNLOAD, unloadHandler);
     };
-  }, [excalidrawAPI]);
+  }, [excalidrawAPI, isEmbedMode]);
 
   const onChange = (
     elements: readonly OrderedExcalidrawElement[],
@@ -762,9 +822,8 @@ const ExcalidrawWrapper = () => {
       collabAPI.syncElements(elements);
     }
 
-    // this check is redundant, but since this is a hot path, it's best
-    // not to evaludate the nested expression every time
-    if (!LocalData.isSavePaused()) {
+    // Never overwrite local IndexedDB/localStorage while running in ?embed=1 player mode
+    if (!isEmbedMode && !LocalData.isSavePaused()) {
       LocalData.save(elements, appState, files, () => {
         if (excalidrawAPI) {
           let didChange = false;
@@ -1053,7 +1112,7 @@ const ExcalidrawWrapper = () => {
           }
         }}
       >
-        {excalidrawAPI && (
+        {!isEmbedMode && excalidrawAPI && (
           <Region area="top-left">
             <Region.Item priority={12} mobile="hide">
               <DeckTopBar
@@ -1065,7 +1124,7 @@ const ExcalidrawWrapper = () => {
             </Region.Item>
           </Region>
         )}
-        {collabAPI && isCollabAvailable && (
+        {!isEmbedMode && collabAPI && isCollabAvailable && (
           <Region area="top-right">
             {collabError.message && (
               <Region.Item mobile="hide">
@@ -1086,24 +1145,28 @@ const ExcalidrawWrapper = () => {
             </Region.Item>
           </Region>
         )}
-        <AppMainMenu
-          onCollabDialogOpen={onCollabDialogOpen}
-          isCollaborating={isCollaborating}
-          isCollabEnabled={isCollabAvailable}
-          theme={appTheme}
-          refresh={() => forceRefresh((prev) => !prev)}
-          onPresentDeck={() => deckActions.startPresent(0, false)}
-          onOpenPresenterConsole={() => deckActions.startPresent(0, true)}
-          onOpenAutoAnimator={() => setAutoAnimateOpen(true)}
-          onOpenExcalidrawImporter={() => setImportExcalidrawOpen(true)}
-          onOpenMarkdownGenerator={() => setDeckGeneratorOpen(true)}
-          onOpenDeckExport={() => setDeckExportOpen(true)}
-          onLoadShowcaseDeck={handleLoadShowcaseDeck}
-        />
-        <AppWelcomeScreen
-          onCollabDialogOpen={onCollabDialogOpen}
-          isCollabEnabled={isCollabAvailable}
-        />
+        {!isEmbedMode && (
+          <>
+            <AppMainMenu
+              onCollabDialogOpen={onCollabDialogOpen}
+              isCollaborating={isCollaborating}
+              isCollabEnabled={isCollabAvailable}
+              theme={appTheme}
+              refresh={() => forceRefresh((prev) => !prev)}
+              onPresentDeck={() => deckActions.startPresent(0, false)}
+              onOpenPresenterConsole={() => deckActions.startPresent(0, true)}
+              onOpenAutoAnimator={() => setAutoAnimateOpen(true)}
+              onOpenExcalidrawImporter={() => setImportExcalidrawOpen(true)}
+              onOpenMarkdownGenerator={() => setDeckGeneratorOpen(true)}
+              onOpenDeckExport={() => setDeckExportOpen(true)}
+              onLoadShowcaseDeck={handleLoadShowcaseDeck}
+            />
+            <AppWelcomeScreen
+              onCollabDialogOpen={onCollabDialogOpen}
+              isCollabEnabled={isCollabAvailable}
+            />
+          </>
+        )}
         <OverwriteConfirmDialog>
           <OverwriteConfirmDialog.Actions.ExportToImage />
           <OverwriteConfirmDialog.Actions.SaveToDisk />
@@ -1124,10 +1187,13 @@ const ExcalidrawWrapper = () => {
             </OverwriteConfirmDialog.Action>
           )}
         </OverwriteConfirmDialog>
-        <AppFooter onChange={() => excalidrawAPI?.refresh()} />
-        {excalidrawAPI && <AIComponents excalidrawAPI={excalidrawAPI} />}
-
-        <TTDDialogTrigger />
+        {!isEmbedMode && (
+          <>
+            <AppFooter onChange={() => excalidrawAPI?.refresh()} />
+            {excalidrawAPI && <AIComponents excalidrawAPI={excalidrawAPI} />}
+            <TTDDialogTrigger />
+          </>
+        )}
         {isCollaborating && isOffline && (
           <div className="alertalert--warning">
             {t("alerts.collabOfflineWarning")}
@@ -1166,7 +1232,9 @@ const ExcalidrawWrapper = () => {
           }}
         />
 
-        <AppSidebar excalidrawAPI={excalidrawAPI} deckActions={deckActions} />
+        {!isEmbedMode && (
+          <AppSidebar excalidrawAPI={excalidrawAPI} deckActions={deckActions} />
+        )}
 
         {errorMessage && (
           <ErrorDialog onClose={() => setErrorMessage("")}>
@@ -1230,6 +1298,14 @@ const ExcalidrawWrapper = () => {
               keywords: ["markdown", "mermaid", "generate", "ai", "deck", "slides"],
               icon: ExcalLogo,
               perform: () => setDeckGeneratorOpen(true),
+            },
+            {
+              label: "Excalideck: Fly Through Any PR / GitHub Repo (Spatial Keynote)",
+              category: DEFAULT_CATEGORIES.app,
+              predicate: true,
+              keywords: ["pr", "pull request", "github", "diff", "codebase", "zoom", "dive", "architecture"],
+              icon: presentationIcon,
+              perform: () => setPrKeynoteOpen(true),
             },
             {
               label: "Excalideck: Export Deck (PPTX / PDF / Standalone HTML / ZIP)",

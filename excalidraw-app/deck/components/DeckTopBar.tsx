@@ -9,6 +9,7 @@ import {
   deckExportModalOpenAtom,
   deckGeneratorOpenAtom,
   importModalOpenAtom,
+  prKeynoteModalOpenAtom,
   presentationModeAtom,
 } from "../store";
 
@@ -24,6 +25,7 @@ export const DeckTopBar: React.FC<{
   const [, setAutoAnimateOpen] = useAtom(autoAnimateModalOpenAtom);
   const [, setImportOpen] = useAtom(importModalOpenAtom);
   const [, setGeneratorOpen] = useAtom(deckGeneratorOpenAtom);
+  const [, setPrKeynoteOpen] = useAtom(prKeynoteModalOpenAtom);
   const [, setExportOpen] = useAtom(deckExportModalOpenAtom);
   const openSidebar = useExcalidrawStateValue("openSidebar");
 
@@ -101,6 +103,15 @@ export const DeckTopBar: React.FC<{
         title="Generate slides from Markdown & Mermaid (⇧⌘M)"
       >
         <span>✦</span>
+      </button>
+
+      <button
+        type="button"
+        className="excalideck-icon-btn"
+        onClick={() => setPrKeynoteOpen(true)}
+        title="Fly Through Any PR / GitHub Repo (Codebase-to-Spatial-Keynote)"
+      >
+        <span>PR</span>
       </button>
 
       <button

@@ -78,6 +78,18 @@ export const importModalOpenAtom = atom<boolean>(false);
 
 export const autoAnimateModalOpenAtom = atom<boolean>(false);
 
+export const prKeynoteModalOpenAtom = atom<boolean>(false);
+
+export interface ZoomDiveFrame {
+  fromSlideIndex: number;
+  fromSlideId: string;
+  fromSlideTitle: string;
+  targetSlideId: string;
+  targetSlideTitle: string;
+}
+
+export const zoomDiveStackAtom = atom<ZoomDiveFrame[]>([]);
+
 export const autoAnimateStyleAtom = atom<AutoAnimateStyle>("editorial-sketch");
 
 export const autoAnimateIntensityAtom = atom<AutoAnimateIntensity>("balanced");
@@ -102,6 +114,13 @@ export const remotePointerAtom = atom<{
 } | null>(null);
 
 export const confettiBurstAtom = atom<number>(0);
+
+export interface EmbedPlayerStatus {
+  state: "idle" | "loading" | "waiting" | "ready" | "error";
+  message?: string;
+}
+
+export const embedStatusAtom = atom<EmbedPlayerStatus>({ state: "idle" });
 
 export const DECK_SYNC_CHANNEL_NAME = "excalideck-presenter-sync-v1";
 export const DECK_SNAPSHOT_STORAGE_KEY = "excalideck-presenter-snapshot-v1";

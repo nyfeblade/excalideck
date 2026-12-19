@@ -13,8 +13,26 @@ import {
 } from "../../data/LocalData";
 import { computeEntranceOverride, deckAnimator } from "../animationEngine";
 import { analyzeAndChoreographSlide, runAutomaticaAnimator } from "../autoAnimator";
+import { checkDeckScene } from "../deckChecker";
 import { resolveSlides } from "../deckEngine";
+import {
+  applyDeckPayloadToApi,
+  parseEmbedConfig,
+  parseExcalideckJsonPayload,
+} from "../embedPlayer";
+import {
+  buildExcalideckJsonPayload,
+  buildStandaloneHtmlDocument,
+} from "../exportBuilders";
+import { renderSlideToHeadlessSvg } from "../headlessSvgRenderer";
+import {
+  SAMPLE_12_FILE_PR,
+  generatePRSpatialKeynote,
+  parseGitHubTarget,
+  parseUnifiedDiff,
+} from "../prKeynoteGenerator";
 import { DEFAULT_DECK_SETTINGS } from "../store";
+import { getElementDeckData } from "../types";
 import {
   parseExcalidrawShareLink,
   parseRawExcalidrawJson,
@@ -413,5 +431,223 @@ Note: Click through each step to draw arrows live.
     expect(setItemSpy.mock.calls.length).toBeGreaterThan(writesAfterFirstSave);
 
     setItemSpy.mockRestore();
+  });
+
+  it("parses URL-driven embed player params and applies .excalideck.json payloads cleanly", () => {
+    const cfg = parseEmbedConfig(
+      "?embed=1&deckUrl=https%3A%2F%2Fexample.com%2Fdemo.excalideck.json&present=1&slide=3&step=2&controls=0&theme=dark",
+    );
+    expect(cfg.embed).toBe(true);
+    expect(cfg.deckUrl).toBe("https://example.com/demo.excalideck.json");
+    expect(cfg.present).toBe(true);
+    expect(cfg.initialSlideIndex).toBe(2);
+    expect(cfg.initialStep).toBe(2);
+    expect(cfg.showControls).toBe(false);
+    expect(cfg.showProgress).toBe(true);
+    expect(cfg.themeOverride).toBe("dark");
+
+    // Defaults when embed=1 without explicit present flag
+    const embedDefaults = parseEmbedConfig("?embed=1");
+    expect(embedDefaults.embed).toBe(true);
+    expect(embedDefaults.present).toBe(true);
+    expect(embedDefaults.showControls).toBe(true);
+
+    // Payload parser & applyDeckPayloadToApi
+    const frame = newFrameElement({
+      x: 0,
+      y: 0,
+      width: 1280,
+      height: 720,
+      name: "Embedded Slide",
+      customData: { excalideck: { isSlide: true, order: 0 } },
+    });
+    const title = newTextElement({
+      x: 80,
+      y: 80,
+      text: "Hello Embed!",
+      fontSize: 40,
+      frameId: frame.id,
+    });
+    const rawJson = JSON.stringify(
+      buildExcalideckJsonPayload([title as any, frame as any], {
+        ...DEFAULT_DECK_SETTINGS,
+        title: "Hub Embedded Deck",
+        themeId: "midnight-ink",
+      }),
+    );
+
+    const parsed = parseExcalideckJsonPayload(rawJson);
+    let storedElements: any[] = [];
+    let storedAppState: any = {};
+    const mockApi: any = {
+      addFiles: vi.fn(),
+      updateScene: ({ elements, appState }: any) => {
+        if (elements) {
+          storedElements = elements;
+        }
+        if (appState) {
+          storedAppState = { ...storedAppState, ...appState };
+        }
+      },
+    };
+    const applied = applyDeckPayloadToApi(mockApi, parsed, DEFAULT_DECK_SETTINGS);
+    expect(applied.slides).toHaveLength(1);
+    expect(applied.settings.title).toBe("Hub Embedded Deck");
+    expect(applied.editorTheme).toBe("dark");
+    expect(storedElements).toHaveLength(2);
+    expect(storedAppState.theme).toBe("dark");
+  });
+
+  it("deckChecker flags overlapping boxes, clipped bound text, out-of-frame elements, and duplicate slide order", () => {
+    const frame = newFrameElement({
+      x: 0,
+      y: 0,
+      width: 1280,
+      height: 720,
+      name: "Broken Layout",
+      customData: { excalideck: { isSlide: true, order: 0 } },
+    });
+    const boxA = newElement({
+      type: "rectangle",
+      x: 100,
+      y: 120,
+      width: 300,
+      height: 180,
+      frameId: frame.id,
+    });
+    const boxB = newElement({
+      type: "rectangle",
+      x: 200,
+      y: 160,
+      width: 300,
+      height: 180,
+      frameId: frame.id,
+    });
+    // Tiny box with huge multi-line bound text -> must trigger clipped-text
+    const tightBox = newElement({
+      type: "rectangle",
+      x: 700,
+      y: 120,
+      width: 180,
+      height: 44,
+      frameId: frame.id,
+    });
+    const clippedText = {
+      ...newTextElement({
+        x: 708,
+        y: 128,
+        text: "Line 1 very verbose\nLine 2 overflows box\nLine 3 clipped badly\nLine 4 invisible",
+        fontSize: 22,
+        frameId: frame.id,
+      }),
+      containerId: tightBox.id,
+    };
+    (tightBox as any).boundElements = [{ id: clippedText.id, type: "text" }];
+
+    // Element overflowing right edge of 1280px frame -> must trigger out-of-frame
+    const overflowingBox = newElement({
+      type: "rectangle",
+      x: 1180,
+      y: 500,
+      width: 240,
+      height: 120,
+      frameId: frame.id,
+    });
+
+    const report = checkDeckScene([
+      boxA,
+      boxB,
+      tightBox,
+      clippedText,
+      overflowingBox,
+      frame,
+    ]);
+    expect(report.ok).toBe(false);
+    const codes = new Set(report.issues.map((i) => i.code));
+    expect(codes.has("overlapping-boxes")).toBe(true);
+    expect(codes.has("clipped-text")).toBe(true);
+    expect(codes.has("out-of-frame")).toBe(true);
+  });
+
+  it("generates a zero-error 'Fly Through Any PR' spatial keynote with Zoom-Dive portals, Magic Move, and headless HTML", () => {
+    expect(parseGitHubTarget("https://github.com/nyfeblade/excalideck/pull/42")).toEqual({
+      kind: "pr",
+      owner: "nyfeblade",
+      repo: "excalideck",
+      pullNumber: 42,
+    });
+    expect(parseGitHubTarget("nyfeblade/excalideck#7")).toEqual({
+      kind: "pr",
+      owner: "nyfeblade",
+      repo: "excalideck",
+      pullNumber: 7,
+    });
+    expect(parseGitHubTarget("https://github.com/nyfeblade/excalideck")).toEqual({
+      kind: "repo",
+      owner: "nyfeblade",
+      repo: "excalideck",
+      branch: undefined,
+    });
+
+    const parsedDiff = parseUnifiedDiff(`diff --git a/src/api/sync.ts b/src/api/sync.ts
+index 111..222 100644
+--- a/src/api/sync.ts
++++ b/src/api/sync.ts
+@@ -10,2 +10,5 @@ export function syncEngine() {
+- const slow = true;
++ import { mergeCRDT } from "../core/crdt";
++ export const fastDelta = () => mergeCRDT();`);
+    expect(parsedDiff.files).toHaveLength(1);
+    expect(parsedDiff.files[0].additions).toBe(2);
+    expect(parsedDiff.files[0].deletions).toBe(1);
+    expect(parsedDiff.files[0].symbols).toContain("fastDelta");
+
+    let scene: any[] = [];
+    const mockApi: any = {
+      getSceneElements: () => scene,
+      getAppState: () => ({ theme: "light", viewBackgroundColor: "#f5f5fa" }),
+      getFiles: () => ({}),
+      updateScene: ({ elements }: any) => {
+        if (elements) {
+          scene = elements;
+        }
+      },
+    };
+
+    const result = generatePRSpatialKeynote(
+      mockApi,
+      SAMPLE_12_FILE_PR,
+      DEFAULT_DECK_SETTINGS,
+      "replace",
+    );
+    expect(result.slideCount).toBeGreaterThanOrEqual(6);
+    expect(result.zoomDivePortals).toBeGreaterThanOrEqual(4);
+    expect(result.magicMovePairs).toBeGreaterThanOrEqual(4);
+
+    // Every generated slide must pass strict layout & clipping verification with 0 errors!
+    const check = checkDeckScene(scene, DEFAULT_DECK_SETTINGS, { strict: true });
+    expect(check.summary.errors).toBe(0);
+    expect(check.summary.warnings).toBe(0);
+    expect(check.ok).toBe(true);
+
+    // Verify Slide 0 module boxes carry real Zoom-Dive portal links pointing to existing module frames
+    const slides = resolveSlides(scene, DEFAULT_DECK_SETTINGS);
+    const slideIds = new Set(slides.map((s) => s.id));
+    const portals = slides[0].elements
+      .map((el) => getElementDeckData(el).zoomTargetSlideId)
+      .filter((id): id is string => Boolean(id));
+    expect(portals.length).toBe(result.zoomDivePortals);
+    for (const targetId of portals) {
+      expect(slideIds.has(targetId)).toBe(true);
+    }
+
+    // Headless SVG + standalone HTML builder produces valid interactive document
+    const svg = renderSlideToHeadlessSvg(slides[0], DEFAULT_DECK_SETTINGS);
+    expect(svg).toContain("<svg");
+    const html = buildStandaloneHtmlDocument(DEFAULT_DECK_SETTINGS.title, [
+      { title: slides[0].title, notes: slides[0].data.notes, svg, bg: "#ffffff" },
+    ]);
+    expect(html).toContain("<!DOCTYPE html>");
+    expect(html).toContain(slides[0].title);
   });
 });

@@ -53,6 +53,8 @@ export interface ElementDeckCustomData {
   delay?: number;
   /** Shared key pairing elements across adjacent slides for Magic Move morphing */
   magicId?: string;
+  /** Target slide frame ID for Nested Zoom-Dive Decks (click box mid-talk to dive in!) */
+  zoomTargetSlideId?: string;
   /** Managed by deck master footer / slide-number sync */
   isMasterElement?: boolean;
   masterRole?: "footer" | "slide-number";

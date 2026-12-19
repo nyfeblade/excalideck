@@ -11,10 +11,22 @@ import { CameraPathOverlay } from "./components/CameraPathOverlay";
 import { ExportDeckModal } from "./components/ExportDeckModal";
 import { ImportExcalidrawModal } from "./components/ImportExcalidrawModal";
 import { MarkdownGeneratorModal } from "./components/MarkdownGeneratorModal";
+import { PRKeynoteModal } from "./components/PRKeynoteModal";
 import { PresentationStage } from "./components/PresentationStage";
 import { renderSlideThumbnailDataUrl } from "./components/SlideThumbnail";
 import { SlideStripBar } from "./components/SlideStripBar";
 import { resolveSlides, updateSlideMetadata } from "./deckEngine";
+import {
+  applyDeckPayloadToApi,
+  fetchDeckPayload,
+  parseEmbedConfig,
+  parseExcalideckJsonPayload,
+  postEmbedEvent,
+  summarizeSlidesForEmbed,
+  type EmbedInboundMessage,
+  type EmbedPlayerConfig,
+  type ExcalideckJsonPayload,
+} from "./embedPlayer";
 import { loadShowcaseDeck } from "./showcaseDeck";
 import {
   DECK_SNAPSHOT_STORAGE_KEY,
@@ -25,11 +37,13 @@ import {
   currentSlideIndexAtom,
   deckSceneRevisionAtom,
   deckSettingsAtom,
+  embedStatusAtom,
   getOrCreateDeckSessionId,
   presentationModeAtom,
   remotePointerAtom,
   replayBannerAtom,
   stageToolAtom,
+  zoomDiveStackAtom,
 } from "./store";
 import type {
   PresenterSlideSnapshot,
@@ -43,25 +57,48 @@ const FIRST_LOAD_FLAG_KEY = "excalideck-seeded-showcase-v1";
 
 export interface ExcalideckActions {
   slides: ResolvedSlide[];
+  embedConfig: EmbedPlayerConfig;
   startPresent: (slideIndex?: number, openConsole?: boolean) => void;
   exitPresent: () => void;
   enterOverview: () => void;
   openPresenterConsole: () => void;
   nextStepOrSlide: () => void;
   prevStepOrSlide: () => void;
-  goToSlide: (index: number, step?: number) => void;
+  goToSlide: (
+    index: number,
+    step?: number,
+    opts?: { playEntryAnimations?: boolean },
+  ) => void;
+  zoomDiveIntoSlide: (targetSlideId: string) => void;
+  zoomOutOfDive: () => void;
+  loadDeckPayload: (
+    raw: ExcalideckJsonPayload | string,
+    opts?: { present?: boolean; slideIndex?: number; step?: number },
+  ) => ResolvedSlide[];
 }
 
 /**
  * Custom hook owning all Excalideck runtime orchestration:
  * - Reactive slide resolution from Excalidraw scene
  * - Cinema Presentation Mode lifecycle + spatial camera + Magic Move + build steps
+ * - URL-driven `?embed=1&deckUrl=...&present=1` player + bidirectional `postMessage` bridge
  * - Bidirectional BroadcastChannel sync with Dual-Screen Presenter Console
  * - First-visit Showcase Deck onboarding
  */
 export const useExcalideckController = (
   api: ExcalidrawImperativeAPI | null,
+  options?: {
+    embedConfig?: EmbedPlayerConfig;
+    onApplyEditorTheme?: (theme: "light" | "dark") => void;
+  },
 ): ExcalideckActions => {
+  const embedConfig = useMemo(
+    () => options?.embedConfig ?? parseEmbedConfig(),
+    [options?.embedConfig],
+  );
+  const onApplyEditorThemeRef = useRef(options?.onApplyEditorTheme);
+  onApplyEditorThemeRef.current = options?.onApplyEditorTheme;
+
   const [mode, setMode] = useAtom(presentationModeAtom);
   const [currentSlideIndex, setCurrentSlideIndex] = useAtom(
     currentSlideIndexAtom,
@@ -69,10 +106,17 @@ export const useExcalideckController = (
   const [currentStep, setCurrentStep] = useAtom(currentBuildStepAtom);
   const [activeSlideId, setActiveSlideId] = useAtom(activeSlideIdAtom);
   const [stageTool, setStageTool] = useAtom(stageToolAtom);
-  const settings = useAtomValue(deckSettingsAtom);
+  const [settings, setSettings] = useAtom(deckSettingsAtom);
   const [sceneRevision, bumpRevision] = useAtom(deckSceneRevisionAtom);
   const [, setRemotePointer] = useAtom(remotePointerAtom);
   const [, triggerConfetti] = useAtom(confettiBurstAtom);
+  const [, setEmbedStatus] = useAtom(embedStatusAtom);
+  const [zoomDiveStack, setZoomDiveStack] = useAtom(zoomDiveStackAtom);
+  const zoomDiveStackRef = useRef(zoomDiveStack);
+  zoomDiveStackRef.current = zoomDiveStack;
+
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
 
   const sessionId = useMemo(() => getOrCreateDeckSessionId(), []);
   const channelRef = useRef<BroadcastChannel | null>(null);
@@ -128,8 +172,12 @@ export const useExcalideckController = (
   }, [api, bumpRevision]);
 
   // Auto-seed the 7-slide showcase deck on first visit if canvas is empty!
+  // Skipped in embed / deckUrl mode so embedded iframes never flash or write localStorage.
   useEffect(() => {
     if (!api) {
+      return;
+    }
+    if (embedConfig.embed || embedConfig.deckUrl) {
       return;
     }
     let cancelled = false;
@@ -169,7 +217,7 @@ export const useExcalideckController = (
     };
     // Run only once when API mounts
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [api]);
+  }, [api, embedConfig.embed, embedConfig.deckUrl]);
 
   // Resolve sorted slides from scene elements
   const slides = useMemo(() => {
@@ -391,9 +439,18 @@ export const useExcalideckController = (
   );
 
   const exitPresent = useCallback(() => {
+    if (embedConfig.embed) {
+      // In embedded player mode, never drop back into editor chrome!
+      if (document.fullscreenElement) {
+        document.exitFullscreen?.().catch(() => {});
+      }
+      postEmbedEvent({ type: "excalideck:escape" });
+      return;
+    }
     restoreEditorChrome();
     modeRef.current = "edit";
     setMode("edit");
+    setZoomDiveStack([]);
     if (document.fullscreenElement) {
       document.exitFullscreen?.().catch(() => {});
     }
@@ -408,7 +465,7 @@ export const useExcalideckController = (
         });
       }, 40);
     }
-  }, [api, restoreEditorChrome, setMode]);
+  }, [api, embedConfig.embed, restoreEditorChrome, setMode]);
 
   const enterOverview = useCallback(() => {
     if (!api) {
@@ -658,7 +715,247 @@ export const useExcalideckController = (
     setRemotePointer,
   ]);
 
-  // Toggle body class for pure distraction-free cinema stage chrome
+  const zoomDiveIntoSlide = useCallback(
+    (targetSlideId: string) => {
+      if (!api) {
+        return;
+      }
+      const list = slidesRef.current;
+      const targetIdx = list.findIndex((s) => s.id === targetSlideId);
+      if (targetIdx === -1) {
+        return;
+      }
+      const origin = list[slideIndexRef.current];
+      const target = list[targetIdx];
+      if (origin && origin.id !== target.id) {
+        setZoomDiveStack((prev) => [
+          ...prev,
+          {
+            fromSlideIndex: origin.index,
+            fromSlideId: origin.id,
+            fromSlideTitle: origin.title,
+            targetSlideId: target.id,
+            targetSlideTitle: target.title,
+          },
+        ]);
+      }
+
+      if (modeRef.current !== "present") {
+        enterStageChrome();
+        modeRef.current = "present";
+        setMode("present");
+      }
+
+      slideIndexRef.current = targetIdx;
+      stepRef.current = 0;
+      activeSlideIdRef.current = target.id;
+      setCurrentSlideIndex(targetIdx);
+      setCurrentStep(0);
+      setActiveSlideId(target.id);
+
+      // Force a dramatic zoom-dive camera swoop straight into the target slide!
+      const diveTarget: ResolvedSlide = {
+        ...target,
+        data: {
+          ...target.data,
+          transition: "zoom-dive",
+          transitionDuration: 760,
+          flightArc: 0.52,
+          easing: "expo-out",
+        },
+      };
+      deckAnimator.transitionToSlide({
+        api,
+        fromSlide: origin ?? null,
+        toSlide: diveTarget,
+        targetStep: 0,
+        playEntryAnimations: true,
+      });
+    },
+    [
+      api,
+      enterStageChrome,
+      setActiveSlideId,
+      setCurrentSlideIndex,
+      setCurrentStep,
+      setMode,
+      setZoomDiveStack,
+    ],
+  );
+
+  const zoomOutOfDive = useCallback(() => {
+    const stack = zoomDiveStackRef.current;
+    if (!stack.length || !api) {
+      return;
+    }
+    const popped = stack[stack.length - 1];
+    setZoomDiveStack((prev) => prev.slice(0, -1));
+    const list = slidesRef.current;
+    const backIdx = list.findIndex((s) => s.id === popped.fromSlideId);
+    const resolvedBackIdx = backIdx !== -1 ? backIdx : popped.fromSlideIndex;
+    const target = list[resolvedBackIdx];
+    if (!target) {
+      return;
+    }
+    const fromSlide = list[slideIndexRef.current] ?? null;
+
+    slideIndexRef.current = resolvedBackIdx;
+    stepRef.current = target.maxStep;
+    activeSlideIdRef.current = target.id;
+    setCurrentSlideIndex(resolvedBackIdx);
+    setCurrentStep(target.maxStep);
+    setActiveSlideId(target.id);
+
+    const pullOutTarget: ResolvedSlide = {
+      ...target,
+      data: {
+        ...target.data,
+        transition: "spatial-swoop",
+        transitionDuration: 700,
+        flightArc: 0.45,
+        easing: "expo-out",
+      },
+    };
+    deckAnimator.transitionToSlide({
+      api,
+      fromSlide,
+      toSlide: pullOutTarget,
+      targetStep: target.maxStep,
+      playEntryAnimations: false,
+    });
+  }, [
+    api,
+    setActiveSlideId,
+    setCurrentSlideIndex,
+    setCurrentStep,
+    setZoomDiveStack,
+  ]);
+
+  const loadDeckPayload = useCallback(
+    (
+      raw: ExcalideckJsonPayload | string,
+      opts?: { present?: boolean; slideIndex?: number; step?: number },
+    ): ResolvedSlide[] => {
+      if (!api) {
+        return [];
+      }
+      deckAnimator.clearOverrides(api);
+      setZoomDiveStack([]);
+      const parsed = parseExcalideckJsonPayload(raw);
+      const {
+        slides: resolved,
+        settings: nextSettings,
+        editorTheme,
+      } = applyDeckPayloadToApi(
+        api,
+        parsed,
+        settingsRef.current,
+        embedConfig.themeOverride,
+      );
+
+      onApplyEditorThemeRef.current?.(editorTheme);
+      settingsRef.current = nextSettings;
+      setSettings(nextSettings);
+
+      lastSceneSigRef.current = computeElementsSignature(api.getSceneElements());
+      slidesRef.current = resolved;
+      bumpRevision((n) => n + 1);
+
+      if (!resolved.length) {
+        setEmbedStatus({
+          state: "error",
+          message: "Loaded file contains no slide frames.",
+        });
+        postEmbedEvent({
+          type: "excalideck:error",
+          code: "EMPTY_DECK",
+          message: "Loaded deck JSON contains no slide frames.",
+        });
+        return [];
+      }
+
+      const targetIdx = Math.max(
+        0,
+        Math.min(
+          resolved.length - 1,
+          opts?.slideIndex ?? embedConfig.initialSlideIndex,
+        ),
+      );
+      const targetStep = Math.max(
+        0,
+        Math.min(
+          resolved[targetIdx].maxStep,
+          opts?.step ?? embedConfig.initialStep,
+        ),
+      );
+
+      setEmbedStatus({ state: "ready" });
+
+      const shouldPresent = opts?.present ?? embedConfig.present;
+      if (shouldPresent) {
+        enterStageChrome();
+        modeRef.current = "present";
+        slideIndexRef.current = targetIdx;
+        stepRef.current = targetStep;
+        activeSlideIdRef.current = resolved[targetIdx].id;
+        setStageTool("pointer");
+        setMode("present");
+        setCurrentSlideIndex(targetIdx);
+        setCurrentStep(targetStep);
+        setActiveSlideId(resolved[targetIdx].id);
+
+        // Wait one animation frame so Excalidraw's canvas layout & scene commit settle
+        window.requestAnimationFrame(() => {
+          deckAnimator.transitionToSlide({
+            api,
+            fromSlide: null,
+            toSlide: resolved[targetIdx],
+            targetStep,
+            immediate: true,
+            playEntryAnimations: targetStep === 0,
+          });
+        });
+      } else {
+        window.requestAnimationFrame(() => {
+          api.setViewport({
+            target: resolved[targetIdx].frame,
+            fit: "contain",
+            offsets: { top: 40, right: 40, bottom: 40, left: 40 },
+            animation: false,
+          });
+        });
+      }
+
+      postEmbedEvent({
+        type: "excalideck:loaded",
+        deckTitle: nextSettings.title,
+        slideCount: resolved.length,
+        slides: summarizeSlidesForEmbed(resolved),
+        currentSlideIndex: targetIdx,
+        currentStep: targetStep,
+      });
+
+      return resolved;
+    },
+    [
+      api,
+      bumpRevision,
+      embedConfig.initialSlideIndex,
+      embedConfig.initialStep,
+      embedConfig.present,
+      embedConfig.themeOverride,
+      enterStageChrome,
+      setActiveSlideId,
+      setCurrentSlideIndex,
+      setCurrentStep,
+      setEmbedStatus,
+      setMode,
+      setSettings,
+      setStageTool,
+    ],
+  );
+
+  // Toggle body class for pure distraction-free cinema stage chrome & embed mode
   useEffect(() => {
     const isPresenting = mode !== "edit";
     document.body.classList.toggle("excalideck-presenting", isPresenting);
@@ -666,6 +963,260 @@ export const useExcalideckController = (
       document.body.classList.remove("excalideck-presenting");
     };
   }, [mode]);
+
+  useEffect(() => {
+    document.body.classList.toggle("excalideck-embed", embedConfig.embed);
+    return () => {
+      document.body.classList.remove("excalideck-embed");
+    };
+  }, [embedConfig.embed]);
+
+  // Re-fit active slide cleanly when host iframe / window resizes during presentation
+  useEffect(() => {
+    if (!api || mode === "edit") {
+      return;
+    }
+    let timer: number | null = null;
+    const onResize = () => {
+      if (timer !== null) {
+        window.clearTimeout(timer);
+      }
+      timer = window.setTimeout(() => {
+        timer = null;
+        const list = slidesRef.current;
+        if (!list.length) {
+          return;
+        }
+        if (modeRef.current === "overview") {
+          api.setViewport({
+            target: list.map((s) => s.frame),
+            fit: "contain",
+            offsets: { top: 88, right: 64, bottom: 64, left: 64 },
+            animation: false,
+          });
+        } else if (modeRef.current === "present") {
+          const active = list[slideIndexRef.current];
+          if (active) {
+            api.setViewport({
+              target: active.frame,
+              fit: "contain",
+              offsets: { top: 0, right: 0, bottom: 0, left: 0 },
+              animation: false,
+            });
+          }
+        }
+      }, 90);
+    };
+    window.addEventListener("resize", onResize, { passive: true });
+    return () => {
+      window.removeEventListener("resize", onResize);
+      if (timer !== null) {
+        window.clearTimeout(timer);
+      }
+    };
+  }, [api, mode]);
+
+  // URL-driven ?embed=1&deckUrl=...&present=1 loader + bidirectional postMessage bridge
+  useEffect(() => {
+    if (!api) {
+      return;
+    }
+    const controller = new AbortController();
+
+    const loadFromUrl = async (
+      url: string,
+      opts?: { present?: boolean; slideIndex?: number; step?: number },
+    ) => {
+      setEmbedStatus({ state: "loading", message: "Loading Excalideck…" });
+      try {
+        const payload = await fetchDeckPayload(url, controller.signal);
+        if (controller.signal.aborted) {
+          return;
+        }
+        loadDeckPayload(payload, opts);
+      } catch (err: any) {
+        if (controller.signal.aborted) {
+          return;
+        }
+        const msg = err?.message || "Failed to load deck URL.";
+        setEmbedStatus({ state: "error", message: msg });
+        postEmbedEvent({
+          type: "excalideck:error",
+          code: "FETCH_FAILED",
+          message: msg,
+        });
+      }
+    };
+
+    const emitCurrentState = () => {
+      const list = slidesRef.current;
+      const active = list[slideIndexRef.current] ?? null;
+      postEmbedEvent({
+        type: "excalideck:state",
+        mode: modeRef.current,
+        currentSlideIndex: slideIndexRef.current,
+        currentStep: stepRef.current,
+        totalSlides: list.length,
+        maxStep: active?.maxStep ?? 0,
+        slideId: active?.id ?? null,
+        slideTitle: active?.title ?? "",
+        notes: active?.data.notes ?? "",
+        stageTool,
+      });
+    };
+
+    const onWindowMessage = (event: MessageEvent) => {
+      const msg = event.data as EmbedInboundMessage | null | undefined;
+      if (!msg || typeof msg !== "object" || typeof msg.type !== "string") {
+        return;
+      }
+      switch (msg.type) {
+        case "excalideck:load":
+        case "EXCALIDECK_LOAD":
+          try {
+            loadDeckPayload(msg.deck, {
+              present: msg.present ?? true,
+              slideIndex: msg.slideIndex,
+              step: msg.step,
+            });
+          } catch (err: any) {
+            const message = err?.message || "Invalid deck payload.";
+            setEmbedStatus({ state: "error", message });
+            postEmbedEvent({
+              type: "excalideck:error",
+              code: "INVALID_DECK",
+              message,
+            });
+          }
+          break;
+        case "excalideck:loadUrl":
+        case "EXCALIDECK_LOAD_URL":
+          if (typeof msg.deckUrl === "string" && msg.deckUrl.trim()) {
+            loadFromUrl(msg.deckUrl.trim(), {
+              present: msg.present ?? true,
+              slideIndex: msg.slideIndex,
+              step: msg.step,
+            });
+          }
+          break;
+        case "excalideck:next":
+        case "EXCALIDECK_NEXT":
+          if (modeRef.current === "edit") {
+            startPresent(slideIndexRef.current, false);
+          } else {
+            nextStepOrSlide();
+          }
+          break;
+        case "excalideck:prev":
+        case "EXCALIDECK_PREV":
+          prevStepOrSlide();
+          break;
+        case "excalideck:goto":
+        case "EXCALIDECK_GOTO":
+          if (typeof msg.slideIndex === "number") {
+            goToSlide(msg.slideIndex, msg.step ?? 0, {
+              playEntryAnimations: msg.animate ?? (msg.step ?? 0) === 0,
+            });
+          }
+          break;
+        case "excalideck:present":
+        case "EXCALIDECK_PRESENT":
+          startPresent(msg.slideIndex ?? slideIndexRef.current, false);
+          break;
+        case "excalideck:overview":
+        case "EXCALIDECK_OVERVIEW":
+          enterOverview();
+          break;
+        case "excalideck:setTool":
+        case "EXCALIDECK_SET_TOOL":
+          setStageTool(msg.tool);
+          break;
+        case "excalideck:confetti":
+        case "EXCALIDECK_CONFETTI":
+          triggerConfetti((n) => n + 1);
+          break;
+        case "excalideck:getState":
+        case "EXCALIDECK_GET_STATE":
+          emitCurrentState();
+          break;
+      }
+    };
+
+    window.addEventListener("message", onWindowMessage);
+
+    // Announce readiness immediately so host apps waiting to postMessage a deck can send right away
+    postEmbedEvent({
+      type: "excalideck:ready",
+      version: 1,
+      mode: embedConfig.embed ? "embed" : "standard",
+    });
+
+    if (embedConfig.deckUrl) {
+      loadFromUrl(embedConfig.deckUrl, {
+        present: embedConfig.present,
+        slideIndex: embedConfig.initialSlideIndex,
+        step: embedConfig.initialStep,
+      });
+    } else if (embedConfig.embed && embedConfig.loadDemo) {
+      loadShowcaseDeck(api, settingsRef.current);
+      const demoSlides = resolveSlides(
+        api.getSceneElements(),
+        settingsRef.current,
+      );
+      slidesRef.current = demoSlides;
+      lastSceneSigRef.current = computeElementsSignature(api.getSceneElements());
+      bumpRevision((n) => n + 1);
+      setEmbedStatus({ state: "ready" });
+      if (embedConfig.present && demoSlides.length > 0) {
+        window.requestAnimationFrame(() => {
+          startPresent(embedConfig.initialSlideIndex, false);
+        });
+      }
+    } else if (embedConfig.embed) {
+      setEmbedStatus({
+        state: "waiting",
+        message: "Ready for Excalideck payload via postMessage or ?deckUrl=…",
+      });
+    } else if (embedConfig.present) {
+      // Non-embed direct ?present=1 on local workspace once hydrated
+      const timer = window.setTimeout(() => {
+        if (slidesRef.current.length > 0) {
+          startPresent(embedConfig.initialSlideIndex, false);
+        }
+      }, 450);
+      return () => {
+        controller.abort();
+        window.clearTimeout(timer);
+        window.removeEventListener("message", onWindowMessage);
+      };
+    }
+
+    return () => {
+      controller.abort();
+      window.removeEventListener("message", onWindowMessage);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [api, embedConfig]);
+
+  // Notify parent iframe whenever playback state changes
+  useEffect(() => {
+    if (!embedConfig.embed) {
+      return;
+    }
+    const active = slides[currentSlideIndex] ?? null;
+    postEmbedEvent({
+      type: "excalideck:state",
+      mode,
+      currentSlideIndex,
+      currentStep,
+      totalSlides: slides.length,
+      maxStep: active?.maxStep ?? 0,
+      slideId: active?.id ?? null,
+      slideTitle: active?.title ?? "",
+      notes: active?.data.notes ?? "",
+      stageTool,
+    });
+  }, [embedConfig.embed, slides, currentSlideIndex, currentStep, mode, stageTool]);
 
   // Push fresh sync packet ONLY while a Presenter Console window is connected
   useEffect(() => {
@@ -680,6 +1231,7 @@ export const useExcalideckController = (
 
   return {
     slides,
+    embedConfig,
     startPresent,
     exitPresent,
     enterOverview,
@@ -687,6 +1239,9 @@ export const useExcalideckController = (
     nextStepOrSlide,
     prevStepOrSlide,
     goToSlide,
+    zoomDiveIntoSlide,
+    zoomOutOfDive,
+    loadDeckPayload,
   };
 };
 
@@ -695,16 +1250,44 @@ export const ExcalideckOverlayHost: React.FC<{
   actions: ExcalideckActions;
 }> = ({ api, actions }) => {
   const [replayBanner, setReplayBanner] = useAtom(replayBannerAtom);
+  const embedStatus = useAtomValue(embedStatusAtom);
+  const isEmbed = actions.embedConfig.embed;
 
   return (
     <>
-      <CameraPathOverlay api={api} slides={actions.slides} />
-      <SlideStripBar
-        api={api}
-        slides={actions.slides}
-        onStartPresent={actions.startPresent}
-      />
-      {replayBanner && (
+      {!isEmbed && (
+        <>
+          <CameraPathOverlay api={api} slides={actions.slides} />
+          <SlideStripBar
+            api={api}
+            slides={actions.slides}
+            onStartPresent={actions.startPresent}
+          />
+        </>
+      )}
+      {isEmbed &&
+        (embedStatus.state === "loading" ||
+          embedStatus.state === "waiting" ||
+          embedStatus.state === "error") && (
+          <div
+            className={`excalideck-embed-status is-${embedStatus.state}`}
+            role="status"
+          >
+            <div className="excalideck-embed-status-card">
+              <div className="excalideck-embed-status-badge">
+                {embedStatus.state === "error"
+                  ? "⚠ Excalideck Embed"
+                  : embedStatus.state === "loading"
+                  ? "✦ Excalideck Player"
+                  : "◎ Excalideck Embed Ready"}
+              </div>
+              <p className="excalideck-embed-status-msg">
+                {embedStatus.message}
+              </p>
+            </div>
+          </div>
+        )}
+      {!isEmbed && replayBanner && (
         <div
           className="excalideck-overview-header"
           style={{ top: 68, zIndex: 130 }}
@@ -726,17 +1309,25 @@ export const ExcalideckOverlayHost: React.FC<{
       <PresentationStage
         api={api}
         slides={actions.slides}
+        embedConfig={actions.embedConfig}
         onNext={actions.nextStepOrSlide}
         onPrev={actions.prevStepOrSlide}
         onGoToSlide={(idx) => actions.goToSlide(idx, 0)}
+        onZoomDive={actions.zoomDiveIntoSlide}
+        onZoomOut={actions.zoomOutOfDive}
         onToggleOverview={actions.enterOverview}
         onOpenPresenterConsole={actions.openPresenterConsole}
         onExit={actions.exitPresent}
       />
-      <AutoAnimateModal api={api} slides={actions.slides} />
-      <ImportExcalidrawModal api={api} />
-      <MarkdownGeneratorModal api={api} />
-      <ExportDeckModal api={api} slides={actions.slides} />
+      {!isEmbed && (
+        <>
+          <AutoAnimateModal api={api} slides={actions.slides} />
+          <ImportExcalidrawModal api={api} />
+          <MarkdownGeneratorModal api={api} />
+          <PRKeynoteModal api={api} onStartPresent={actions.startPresent} />
+          <ExportDeckModal api={api} slides={actions.slides} />
+        </>
+      )}
     </>
   );
 };

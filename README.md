@@ -74,7 +74,40 @@ Click **`⤴ Import`** (`⇧⌘I`) to bring in existing drawings from normal [ex
 
 ### 7. Markdown & Mermaid Deck Generator + 6 Curated Themes
 - Write Markdown slides separated by `---` with embedded ` ```mermaid ` diagrams and `Note:` speaker notes to generate an entire editable spatial deck in one click.
-- 6 synced light & dark themes (`Sketch Studio`, `Warm Editorial`, `Blueprint Draft`, `Midnight Ink`, `Obsidian Neon`, `Chalkboard`) plus 10 slide templates.
+- 6 synced light & dark themes (`Sketch Studio`, `Warm Editorial`, `Blueprint Draft`, `Midnight Ink`, `Chalkboard`, `Swiss Mono`) plus 10 slide templates.
+
+### 8. 🚀 Fly Through Any PR & Nested Zoom-Dive Decks
+- **Codebase-to-Spatial-Keynote**: Click **`PR`** in the top bar (or run `node cli/excalideck.mjs pr <github-pr-url | --git main..HEAD | --demo>`) to turn any GitHub PR, repo, or local `git diff` into an animated spatial flight: start zoomed out on the system architecture map, camera-dive into each changed subsystem, draw the request flow live with the pen nib, and Magic-Move the **Before PR** baseline straight into the **After PR** architecture.
+- **Nested Zoom-Dive Decks**: Link any box to a target slide via `zoomTargetSlideId` (or the Sidebar's **Nested Zoom-Dive Portal** picker). Click the box mid-talk to camera-dive inside it into a sub-slide, then press **`U`** (or click the breadcrumb pill) to swoop right back out to the overview map.
+
+### 9. URL-Driven Embed Player (`?embed=1&deckUrl=...&present=1`)
+Embed full 60fps Magic Move, Nested Zoom-Dive, and live pen-nib draw-on inside any iframe with all editor chrome stripped and local storage isolated:
+
+```html
+<iframe
+  src="https://nyfeblade.github.io/excalideck/app/?embed=1&deckUrl=..%2Fassets%2Fsample-pr-flight.excalideck.json&present=1"
+  style="width: 100%; aspect-ratio: 16 / 9; border: 0; border-radius: 12px;"
+  allow="fullscreen"
+></iframe>
+```
+
+Or push decks and drive playback over `postMessage` (`excalideck:ready`, `excalideck:load`, `excalideck:next`, `excalideck:prev`, `excalideck:goto`, `excalideck:overview`, `excalideck:state`). See [`SKILL.md`](SKILL.md) for the full protocol.
+
+### 10. Headless Node CLI (`build`, `check`, `pr`, `inspect`) + AI Agent `SKILL.md`
+Author and verify decks without a browser — ideal for Claude Code, Grok Bot, Codex, and CI pipelines:
+
+```bash
+# Build .excalideck.json + standalone .html from Markdown + Mermaid and verify layout
+node cli/excalideck.mjs build deck.md --format both --animate light --check --strict
+
+# Flag overlapping boxes, clipped text, out-of-frame elements & duplicate slide orders
+node cli/excalideck.mjs check deck.excalideck.json --strict --json
+
+# Turn a GitHub PR or local git diff into a spatial flight deck
+node cli/excalideck.mjs pr --git main..HEAD -o pr-flight.excalideck.json --check
+```
+
+See [`SKILL.md`](SKILL.md) and [`schemas/excalideck.schema.json`](schemas/excalideck.schema.json) for complete `.excalideck.json` schema docs, Automatica weight levels, and layout guardrails.
 
 ---
 

@@ -1,14 +1,12 @@
-import {
-  CaptureUpdateAction,
-  convertToExcalidrawElements,
-} from "@excalidraw/excalidraw";
 import { FONT_FAMILY, randomId } from "@excalidraw/common";
 import {
+  convertToExcalidrawElements,
   getBoundTextElement,
   isFrameLikeElement,
   newFrameElement,
   syncInvalidIndices,
 } from "@excalidraw/element";
+import { CaptureUpdateAction } from "@excalidraw/history";
 
 import type {
   ExcalidrawElement,
@@ -273,6 +271,9 @@ export const updateElementsDeckMetadata = (
     const merged: ElementDeckCustomData = { ...existing, ...patch };
     if (merged.magicId === "") {
       delete merged.magicId;
+    }
+    if (merged.zoomTargetSlideId === "") {
+      delete merged.zoomTargetSlideId;
     }
     return {
       ...el,

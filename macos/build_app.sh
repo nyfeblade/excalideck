@@ -70,6 +70,7 @@ rm -rf "$ICONSET_DIR"
 echo "4. Compiling native Apple Silicon Swift binary..."
 swiftc \
   -O \
+  -g \
   -swift-version 5 \
   -framework Cocoa \
   -framework WebKit \

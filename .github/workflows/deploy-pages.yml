@@ -41,12 +41,13 @@ jobs:
           VITE_APP_ENABLE_ESLINT: "false"
         run: corepack pnpm --dir excalidraw-app exec vite build
 
-      - name: Assemble GitHub Pages bundle (landing site + live /app/)
+      - name: Assemble GitHub Pages bundle (landing site + live /app/ + schema)
         run: |
           rm -rf pages-dist
-          mkdir -p pages-dist/app
+          mkdir -p pages-dist/app pages-dist/schemas
           cp -R site/. pages-dist/
           cp -R excalidraw-app/build/. pages-dist/app/
+          cp schemas/excalideck.schema.json pages-dist/schemas/excalideck.schema.json
           touch pages-dist/.nojekyll
 
       - name: Upload GitHub Pages artifact

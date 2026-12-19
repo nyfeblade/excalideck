@@ -13,9 +13,15 @@ import {
   presentationModeAtom,
   remotePointerAtom,
   stageToolAtom,
+  zoomDiveStackAtom,
 } from "../store";
 
-import type { ResolvedSlide, StageTool } from "../types";
+import type { EmbedPlayerConfig } from "../embedPlayer";
+import {
+  getElementDeckData,
+  type ResolvedSlide,
+  type StageTool,
+} from "../types";
 
 interface TrailPoint {
   x: number;
@@ -46,21 +52,31 @@ const LASER_PALETTE = ["#ff3b5c", "#7c74ff", "#22d3ee", "#f59f00"];
 export const PresentationStage: React.FC<{
   api: ExcalidrawImperativeAPI;
   slides: ResolvedSlide[];
+  embedConfig?: EmbedPlayerConfig;
   onNext: () => void;
   onPrev: () => void;
   onGoToSlide: (index: number) => void;
+  onZoomDive?: (targetSlideId: string) => void;
+  onZoomOut?: () => void;
   onToggleOverview: () => void;
   onOpenPresenterConsole: () => void;
   onExit: () => void;
 }> = ({
   slides,
+  embedConfig,
   onNext,
   onPrev,
   onGoToSlide,
+  onZoomDive,
+  onZoomOut,
   onToggleOverview,
   onOpenPresenterConsole,
   onExit,
 }) => {
+  const isEmbed = Boolean(embedConfig?.embed);
+  const showControls = embedConfig ? embedConfig.showControls : true;
+  const showProgress = embedConfig ? embedConfig.showProgress : true;
+  const zoomDiveStack = useAtomValue(zoomDiveStackAtom);
   const mode = useAtomValue(presentationModeAtom);
   const currentSlideIndex = useAtomValue(currentSlideIndexAtom);
   const currentStep = useAtomValue(currentBuildStepAtom);
@@ -286,7 +302,11 @@ export const PresentationStage: React.FC<{
         e.preventDefault();
         e.stopPropagation();
         setStageTool((t) => (t === "whiteout" ? "pointer" : "whiteout"));
-      } else if (lower === "p") {
+      } else if (lower === "u" && zoomDiveStack.length > 0 && onZoomOut) {
+        e.preventDefault();
+        e.stopPropagation();
+        onZoomOut();
+      } else if (lower === "p" && !isEmbed) {
         e.preventDefault();
         e.stopPropagation();
         onOpenPresenterConsole();
@@ -312,6 +332,9 @@ export const PresentationStage: React.FC<{
     onToggleOverview,
     onOpenPresenterConsole,
     onExit,
+    onZoomOut,
+    zoomDiveStack.length,
+    isEmbed,
     setStageTool,
     toggleFullscreen,
     spawnConfetti,
@@ -566,6 +589,51 @@ export const PresentationStage: React.FC<{
   const totalSlides = Math.max(1, slides.length);
   const progressPct = ((currentSlideIndex + 1) / totalSlides) * 100;
 
+  // Discover interactive Nested Zoom-Dive portal boxes on the current slide!
+  const zoomPortals =
+    mode === "present" &&
+    stageTool === "pointer" &&
+    currentSlide &&
+    viewport &&
+    onZoomDive
+      ? currentSlide.elements
+          .map((el) => {
+            if (el.type === "text" && el.containerId) {
+              return null;
+            }
+            const meta = getElementDeckData(el);
+            if (!meta.zoomTargetSlideId) {
+              return null;
+            }
+            if ((meta.step ?? 0) > currentStep) {
+              return null;
+            }
+            const targetSlide = slides.find(
+              (s) => s.id === meta.zoomTargetSlideId,
+            );
+            if (!targetSlide || targetSlide.id === currentSlide.id) {
+              return null;
+            }
+            const left =
+              (el.x + viewport.scrollX) * viewport.zoom + viewport.offsetLeft;
+            const top =
+              (el.y + viewport.scrollY) * viewport.zoom + viewport.offsetTop;
+            const width = Math.max(24, el.width * viewport.zoom);
+            const height = Math.max(24, el.height * viewport.zoom);
+            return {
+              id: el.id,
+              targetSlide,
+              left,
+              top,
+              width,
+              height,
+            };
+          })
+          .filter((x): x is NonNullable<typeof x> => x !== null)
+      : [];
+
+  const activeDiveFrame = zoomDiveStack[zoomDiveStack.length - 1] ?? null;
+
   return (
     <div className="excalideck-stage-root">
       {/* Live Stage Interaction & Visual FX Canvas */}
@@ -595,6 +663,52 @@ export const PresentationStage: React.FC<{
             onPrev();
           }}
         />
+      )}
+
+      {/* Nested Zoom-Dive Interactive Portals on Active Slide */}
+      {zoomPortals.length > 0 && (
+        <div className="excalideck-zoom-portals-layer">
+          {zoomPortals.map((portal) => (
+            <button
+              key={portal.id}
+              type="button"
+              className="excalideck-zoom-portal"
+              style={{
+                left: portal.left,
+                top: portal.top,
+                width: portal.width,
+                height: portal.height,
+              }}
+              onClick={(e) => {
+                e.stopPropagation();
+                onZoomDive?.(portal.targetSlide.id);
+              }}
+              title={`Zoom-Dive into "${portal.targetSlide.title}"`}
+            >
+              <span className="portal-pill">
+                ↵ Dive · {portal.targetSlide.title}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* Nested Zoom-Dive Breadcrumb Return Pill */}
+      {mode === "present" && activeDiveFrame && onZoomOut && (
+        <div className="excalideck-dive-breadcrumb">
+          <button
+            type="button"
+            className="excalideck-btn is-primary"
+            style={{ padding: "4px 10px", fontSize: 12 }}
+            onClick={onZoomOut}
+            title="Zoom back out to parent map (U)"
+          >
+            ↑ Back to {activeDiveFrame.fromSlideTitle}
+          </button>
+          <span className="dive-crumb-hint">
+            Depth {zoomDiveStack.length} · press U
+          </span>
+        </div>
       )}
 
       {/* Blackout / Whiteout Curtain */}
@@ -628,14 +742,16 @@ export const PresentationStage: React.FC<{
             >
               Resume Slide {currentSlideIndex + 1}
             </button>
-            <button
-              type="button"
-              className="excalideck-btn"
-              style={{ padding: "3px 9px" }}
-              onClick={onExit}
-            >
-              Exit to Edit
-            </button>
+            {!isEmbed && (
+              <button
+                type="button"
+                className="excalideck-btn"
+                style={{ padding: "3px 9px" }}
+                onClick={onExit}
+              >
+                Exit to Edit
+              </button>
+            )}
           </div>
 
           {slides.map((slide, idx) => {
@@ -668,7 +784,7 @@ export const PresentationStage: React.FC<{
       )}
 
       {/* Auto-Hiding Floating Cinema Stage HUD */}
-      {mode === "present" && (
+      {mode === "present" && showControls && (
         <div
           className={`excalideck-stage-hud ${hudVisible ? "" : "is-hidden"}`}
           onMouseEnter={pokeHud}
@@ -810,13 +926,15 @@ export const PresentationStage: React.FC<{
             🎉
           </button>
 
-          <button
-            type="button"
-            onClick={onOpenPresenterConsole}
-            title="Open Dual-Screen Presenter Console (P)"
-          >
-            ◫ Notes
-          </button>
+          {!isEmbed && (
+            <button
+              type="button"
+              onClick={onOpenPresenterConsole}
+              title="Open Dual-Screen Presenter Console (P)"
+            >
+              ◫ Notes
+            </button>
+          )}
 
           <button
             type="button"
@@ -826,21 +944,25 @@ export const PresentationStage: React.FC<{
             {isFullscreen ? "⤡" : "⤢"}
           </button>
 
-          <button
-            type="button"
-            className="is-danger"
-            onClick={onExit}
-            title="Exit Presentation (Esc)"
-          >
-            ✕ Exit
-          </button>
+          {!isEmbed && (
+            <button
+              type="button"
+              className="is-danger"
+              onClick={onExit}
+              title="Exit Presentation (Esc)"
+            >
+              ✕ Exit
+            </button>
+          )}
         </div>
       )}
 
       {/* Sleek bottom progress rail */}
-      <div className="excalideck-stage-progress">
-        <div className="bar" style={{ width: `${progressPct}%` }} />
-      </div>
+      {showProgress && (
+        <div className="excalideck-stage-progress">
+          <div className="bar" style={{ width: `${progressPct}%` }} />
+        </div>
+      )}
     </div>
   );
 };

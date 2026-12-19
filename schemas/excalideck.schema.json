@@ -1,0 +1,323 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nyfeblade.github.io/excalideck/schemas/excalideck.schema.json",
+  "title": "Excalideck Presentation Document (.excalideck.json)",
+  "description": "Schema for Excalideck spatial presentation decks built on top of Excalidraw scene JSON with slide frames, build-step animations, Magic Move morphing, and Nested Zoom-Dive portals.",
+  "type": "object",
+  "required": ["type", "version", "elements"],
+  "properties": {
+    "type": {
+      "type": "string",
+      "const": "excalidraw",
+      "description": "Excalidraw-compatible document marker."
+    },
+    "version": {
+      "type": "integer",
+      "const": 2,
+      "description": "Excalidraw schema version."
+    },
+    "source": {
+      "type": "string",
+      "description": "Origin URL or tool identifier that produced the deck."
+    },
+    "elements": {
+      "type": "array",
+      "description": "Ordered Excalidraw scene elements including slide frames (`type: 'frame'`) and slide child elements (`frameId` pointing to their slide frame ID).",
+      "items": {
+        "$ref": "#/$defs/ExcalideckElement"
+      }
+    },
+    "appState": {
+      "type": "object",
+      "description": "Optional Excalidraw editor & stage canvas state.",
+      "properties": {
+        "viewBackgroundColor": {
+          "type": "string",
+          "description": "Hex color of the outer infinite canvas."
+        },
+        "theme": {
+          "type": "string",
+          "enum": ["light", "dark"]
+        },
+        "gridSize": {
+          "type": ["number", "null"]
+        },
+        "gridStep": {
+          "type": "number"
+        },
+        "gridModeEnabled": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": true
+    },
+    "files": {
+      "type": "object",
+      "description": "Map of binary image fileId -> BinaryFileData referenced by image elements.",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["id", "mimeType", "dataURL"],
+        "properties": {
+          "id": { "type": "string" },
+          "mimeType": { "type": "string" },
+          "dataURL": { "type": "string" },
+          "created": { "type": "number" },
+          "lastRetrieved": { "type": "number" }
+        }
+      }
+    },
+    "excalideck": {
+      "type": "object",
+      "description": "Excalideck deck-level metadata and theme settings.",
+      "required": ["version", "settings"],
+      "properties": {
+        "version": {
+          "type": "integer",
+          "const": 1
+        },
+        "settings": {
+          "$ref": "#/$defs/DeckSettings"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "$defs": {
+    "SlideTransitionType": {
+      "type": "string",
+      "enum": [
+        "spatial-swoop",
+        "spatial-glide",
+        "magic-move",
+        "zoom-dive",
+        "dissolve",
+        "cut"
+      ],
+      "description": "Camera transition style when entering this slide."
+    },
+    "CameraEasing": {
+      "type": "string",
+      "enum": ["linear", "ease-in", "ease-out", "ease-in-out", "expo-out"],
+      "description": "Camera flight easing curve."
+    },
+    "SlidePattern": {
+      "type": "string",
+      "enum": ["none", "dots", "grid", "paper"],
+      "description": "Subtle slide surface background pattern."
+    },
+    "SlideAspectRatio": {
+      "type": "string",
+      "enum": ["16:9", "4:3"],
+      "description": "16:9 = 1280x720, 4:3 = 1024x768."
+    },
+    "DeckThemeId": {
+      "type": "string",
+      "enum": [
+        "sketch-light",
+        "midnight-ink",
+        "warm-paper",
+        "blueprint",
+        "chalkboard",
+        "swiss-mono"
+      ]
+    },
+    "ElementEntranceEffect": {
+      "type": "string",
+      "enum": [
+        "none",
+        "draw-on",
+        "fade",
+        "pop",
+        "slide-up",
+        "slide-down",
+        "slide-left",
+        "slide-right",
+        "zoom",
+        "wipe-right",
+        "spin-in"
+      ],
+      "description": "Per-element entrance animation played when its build step triggers."
+    },
+    "AutoAnimateIntensity": {
+      "type": "string",
+      "enum": ["minimal", "light", "balanced", "cinematic"],
+      "description": "minimal (Whole Pop) | light (Grouped Light) | balanced (Smart 2-3 beats) | cinematic (Full Sketch)."
+    },
+    "DeckSettings": {
+      "type": "object",
+      "required": [
+        "title",
+        "themeId",
+        "aspectRatio",
+        "showSlideNumbers",
+        "footerText",
+        "defaultTransition",
+        "defaultDuration"
+      ],
+      "properties": {
+        "title": { "type": "string" },
+        "author": { "type": "string" },
+        "themeId": { "$ref": "#/$defs/DeckThemeId" },
+        "aspectRatio": { "$ref": "#/$defs/SlideAspectRatio" },
+        "showSlideNumbers": { "type": "boolean" },
+        "footerText": { "type": "string" },
+        "defaultTransition": { "$ref": "#/$defs/SlideTransitionType" },
+        "defaultDuration": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 5000
+        }
+      },
+      "additionalProperties": false
+    },
+    "SlideCustomData": {
+      "type": "object",
+      "required": ["isSlide", "order"],
+      "properties": {
+        "isSlide": { "type": "boolean", "const": true },
+        "order": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Zero-based canonical slide order (0, 1, 2, ...). Always assign unique sequential integers."
+        },
+        "transition": { "$ref": "#/$defs/SlideTransitionType" },
+        "transitionDuration": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 5000,
+          "default": 720
+        },
+        "flightArc": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1.2,
+          "default": 0.36,
+          "description": "Camera pull-back altitude during spatial flight (0 = flat glide, 0.56 = dramatic zoom-dive)."
+        },
+        "easing": { "$ref": "#/$defs/CameraEasing" },
+        "notes": {
+          "type": "string",
+          "description": "Speaker notes shown in Presenter Console, PPTX export, and HTML notes panel."
+        },
+        "backgroundColor": { "type": "string" },
+        "pattern": { "$ref": "#/$defs/SlidePattern" },
+        "skip": { "type": "boolean", "default": false },
+        "autoAdvanceSec": { "type": "number", "minimum": 0 }
+      },
+      "additionalProperties": false
+    },
+    "ElementDeckCustomData": {
+      "type": "object",
+      "properties": {
+        "step": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0,
+          "description": "0 = visible immediately on slide entry; 1, 2, 3... = click-to-reveal build step."
+        },
+        "entrance": { "$ref": "#/$defs/ElementEntranceEffect" },
+        "duration": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 5000,
+          "description": "Animation duration in milliseconds (typically 360-720ms)."
+        },
+        "delay": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 5000,
+          "description": "Stagger delay in milliseconds within its build step."
+        },
+        "magicId": {
+          "type": "string",
+          "description": "Shared identifier pairing an element across adjacent slides for 60fps Magic Move morphing."
+        },
+        "zoomTargetSlideId": {
+          "type": "string",
+          "description": "Target slide frame ID for Nested Zoom-Dive Decks. Clicking this element during presentation camera-dives into the target slide."
+        },
+        "isMasterElement": {
+          "type": "boolean",
+          "description": "True for auto-generated footer & slide number overlays."
+        },
+        "masterRole": {
+          "type": "string",
+          "enum": ["footer", "slide-number"]
+        }
+      },
+      "additionalProperties": false
+    },
+    "ExcalideckElement": {
+      "type": "object",
+      "required": ["id", "type", "x", "y", "width", "height"],
+      "properties": {
+        "id": { "type": "string" },
+        "type": {
+          "type": "string",
+          "enum": [
+            "frame",
+            "magicframe",
+            "rectangle",
+            "ellipse",
+            "diamond",
+            "text",
+            "arrow",
+            "line",
+            "freedraw",
+            "image",
+            "embeddable",
+            "iframe",
+            "stickynote"
+          ]
+        },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "width": { "type": "number" },
+        "height": { "type": "number" },
+        "angle": { "type": "number" },
+        "strokeColor": { "type": "string" },
+        "backgroundColor": { "type": "string" },
+        "fillStyle": {
+          "type": "string",
+          "enum": ["hachure", "cross-hatch", "solid", "zigzag"]
+        },
+        "strokeWidth": { "type": "number" },
+        "strokeStyle": {
+          "type": "string",
+          "enum": ["solid", "dashed", "dotted"]
+        },
+        "roughness": { "type": "number" },
+        "opacity": { "type": "number", "minimum": 0, "maximum": 100 },
+        "frameId": {
+          "type": ["string", "null"],
+          "description": "ID of the parent slide frame (null on frame elements themselves)."
+        },
+        "name": {
+          "type": ["string", "null"],
+          "description": "Slide title when `type === 'frame'`."
+        },
+        "text": { "type": "string" },
+        "fontSize": { "type": "number" },
+        "fontFamily": {
+          "type": "integer",
+          "description": "5 = Excalifont (hand-drawn), 6 = Nunito (sans), 3 = Cascadia (mono), 8 = Comic Shanns."
+        },
+        "containerId": { "type": ["string", "null"] },
+        "isDeleted": { "type": "boolean" },
+        "customData": {
+          "type": "object",
+          "properties": {
+            "excalideck": {
+              "oneOf": [
+                { "$ref": "#/$defs/SlideCustomData" },
+                { "$ref": "#/$defs/ElementDeckCustomData" }
+              ]
+            }
+          },
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
+    }
+  }
+}

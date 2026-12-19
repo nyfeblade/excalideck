@@ -216,6 +216,17 @@ final class StaticHTTPServer: @unchecked Sendable {
 // native NSOpenPanel imports, Fullscreen stage mode, and macOS Menu Bar.
 // ============================================================================
 
+/// Prevents a strong retain cycle between WKUserContentController and ExcalideckAppDelegate.
+private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
+  weak var target: WKScriptMessageHandler?
+  init(_ target: WKScriptMessageHandler) {
+    self.target = target
+  }
+  func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+    target?.userContentController(userContentController, didReceive: message)
+  }
+}
+
 @MainActor
 final class ExcalideckAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelegate, WKNavigationDelegate, WKScriptMessageHandler, WKDownloadDelegate {
   private var server: StaticHTTPServer!
@@ -295,16 +306,30 @@ final class ExcalideckAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
   func applicationWillTerminate(_ notification: Notification) {
     // Tear down WebViews cleanly before stopping the loopback server so WebKit
     // flushes pending IndexedDB writes and checkpoints SQLite WAL files.
-    for win in childWindows {
+    let openChildren = childWindows
+    childWindows.removeAll()
+    for win in openChildren {
+      tearDownWebView(in: win)
+      win.delegate = nil
       win.close()
     }
-    childWindows.removeAll()
-    mainWebView?.stopLoading()
-    mainWebView?.removeFromSuperview()
-    mainWebView = nil
-    mainWindow?.close()
-    mainWindow = nil
+    if let mainWin = mainWindow {
+      tearDownWebView(in: mainWin)
+      mainWin.delegate = nil
+      mainWindow = nil
+      mainWebView = nil
+      mainWin.close()
+    }
+    sharedConfig?.userContentController.removeScriptMessageHandler(forName: "excalideckSaveFile")
     server?.stop()
+  }
+
+  private func tearDownWebView(in window: NSWindow) {
+    if let wv = window.contentView as? WKWebView {
+      wv.stopLoading()
+      wv.uiDelegate = nil
+      wv.navigationDelegate = nil
+    }
   }
 
   private func makeWebViewConfiguration() -> WKWebViewConfiguration {
@@ -315,7 +340,7 @@ final class ExcalideckAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
     config.preferences.setValue(true, forKey: "developerExtrasEnabled")
 
     let contentController = WKUserContentController()
-    contentController.add(self, name: "excalideckSaveFile")
+    contentController.add(WeakScriptMessageHandler(self), name: "excalideckSaveFile")
     config.userContentController = contentController
     return config
   }
@@ -338,6 +363,9 @@ final class ExcalideckAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
       backing: .buffered,
       defer: false
     )
+    // CRITICAL under ARC: NSWindow defaults to isReleasedWhenClosed = true (legacy MRR),
+    // which over-releases the window when closed and crashes inside NSAutoreleasePool drain!
+    window.isReleasedWhenClosed = false
     window.title = "Excalideck"
     window.minSize = NSSize(width: 960, height: 620)
     window.collectionBehavior = [.fullScreenPrimary]
@@ -364,6 +392,8 @@ final class ExcalideckAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
 
   func windowWillClose(_ notification: Notification) {
     guard let closed = notification.object as? NSWindow else { return }
+    tearDownWebView(in: closed)
+    closed.delegate = nil
     if closed === mainWindow {
       mainWindow = nil
       mainWebView = nil
@@ -410,6 +440,8 @@ final class ExcalideckAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
       backing: .buffered,
       defer: false
     )
+    // CRITICAL under ARC: prevent legacy extra release on close!
+    popup.isReleasedWhenClosed = false
     popup.title = isPresenter ? "Excalideck — Presenter Console" : "Excalideck"
     popup.collectionBehavior = [.fullScreenPrimary]
     popup.delegate = self
@@ -430,6 +462,11 @@ final class ExcalideckAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
 
   func webViewDidClose(_ webView: WKWebView) {
     webView.window?.close()
+  }
+
+  func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+    // Gracefully recover if WebKit's WebContent process is ever terminated under memory pressure
+    webView.reload()
   }
 
   // MARK: - Navigation & External Links
@@ -729,10 +766,14 @@ final class ExcalideckAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
 // App Entrypoint
 // ============================================================================
 
-MainActor.assumeIsolated {
-  let app = NSApplication.shared
-  app.setActivationPolicy(.regular)
-  let delegate = ExcalideckAppDelegate()
-  app.delegate = delegate
-  app.run()
+autoreleasepool {
+  MainActor.assumeIsolated {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.regular)
+    let delegate = ExcalideckAppDelegate()
+    app.delegate = delegate
+    withExtendedLifetime(delegate) {
+      app.run()
+    }
+  }
 }

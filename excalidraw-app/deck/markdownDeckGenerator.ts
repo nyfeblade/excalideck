@@ -1,9 +1,10 @@
-import {
-  CaptureUpdateAction,
-  convertToExcalidrawElements,
-} from "@excalidraw/excalidraw";
 import { FONT_FAMILY, randomId } from "@excalidraw/common";
-import { newFrameElement, syncInvalidIndices } from "@excalidraw/element";
+import {
+  convertToExcalidrawElements,
+  newFrameElement,
+  syncInvalidIndices,
+} from "@excalidraw/element";
+import { CaptureUpdateAction } from "@excalidraw/history";
 
 import type {
   ExcalidrawElement,

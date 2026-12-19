@@ -1103,6 +1103,33 @@ export const DeckSidebarPanel: React.FC<{
                         }}
                       />
                     </div>
+
+                    <div className="excalideck-field">
+                      <label>
+                        <span>Nested Zoom-Dive Portal</span>
+                        <span style={{ opacity: 0.65 }}>Click box on stage</span>
+                      </label>
+                      <select
+                        value={primaryDeckData?.zoomTargetSlideId ?? ""}
+                        onChange={(e) => {
+                          updateElementsDeckMetadata(
+                            api,
+                            selectedElements.map((el) => el.id),
+                            { zoomTargetSlideId: e.target.value },
+                          );
+                          bumpRevision((n) => n + 1);
+                        }}
+                      >
+                        <option value="">None (regular element)</option>
+                        {slides
+                          .filter((s) => s.id !== activeSlide.id)
+                          .map((s) => (
+                            <option key={s.id} value={s.id}>
+                              ↵ Dive into Slide {s.index + 1}: {s.title}
+                            </option>
+                          ))}
+                      </select>
+                    </div>
                   </>
                 )}
               </div>
